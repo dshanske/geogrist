@@ -1,0 +1,9 @@
+# Downloads, filtered extracts, converted sources: tens of GB
+/work/
+.venv/
+__pycache__/
+*.part
+# traccar-geocoder users and API keys, if a data folder is ever pointed here
+geocoder.json
+# Local notes for Claude Code live in the parent folder
+CLAUDE.md

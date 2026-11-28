@@ -1,0 +1,4 @@
+# Python 3.10+. Also needs the osmium command (osmium-tool), curl and unzip.
+osmium>=4.0
+shapely>=2.0
+duckdb>=1.1
