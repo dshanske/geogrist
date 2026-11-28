@@ -1,12 +1,12 @@
-# traccar-geocoder data pipeline
+# Geogrist
 
-Prepares data for [traccar-geocoder](https://github.com/traccar/traccar-geocoder) before it builds its index. The indexer only reads OpenStreetMap extracts; this project measures what those extracts give it and, in time, enhances them with other open data:
+Geogrist turns open map data into ready-to-serve data for self-hosted geo servers: the grist for their mill. Today it prepares [traccar-geocoder](https://github.com/traccar/traccar-geocoder), a reverse geocoder, before it builds its index. The indexer only reads OpenStreetMap extracts; Geogrist measures what those extracts give it and enhances them with other open data:
 
 - administrative boundaries normalized and completed (countries missing from sub-country extracts, mis-tagged boundaries), from Census TIGER/Line in the US and Overture Maps divisions elsewhere;
 - addresses from the US National Address Database and Overture, deduplicated against OSM;
 - extracts filtered down to what the indexer reads.
 
-Work in progress: it prepares and indexes servers with caching (enhancement stages so far: filtering, boundaries and addresses), and has tools to measure extracts and score indexes.
+Work in progress: it prepares and indexes servers with caching (enhancement stages so far: filtering, boundaries and addresses), and has tools to measure extracts and score indexes. Formerly traccar-geocoder-pipeline.
 
 Licensed under the Apache License 2.0, like traccar-geocoder.
 
@@ -15,15 +15,15 @@ Licensed under the Apache License 2.0, like traccar-geocoder.
 ### Docker
 
 ```sh
-docker build -t traccar-geocoder-pipeline .
-docker run --rm traccar-geocoder-pipeline help
+docker build -t geogrist .
+docker run --rm geogrist help
 ```
 
 The image holds the tools and their DuckDB extensions; data stays on the host. Mount a working folder at `/work` (downloads, filtered extracts and converted sources are kept there and reused, so give it room: converting the NAD needs about 52 GB at its peak and leaves 1.7 GB) and the extracts wherever you like:
 
 ```sh
 docker run --rm -v "$PWD/work:/work" -v /srv/geocoder/pbf:/pbf:ro -v "$PWD/regions.txt:/regions.txt:ro" \
-    traccar-geocoder-pipeline measure --overture --tiger --urls /regions.txt /pbf/florida-latest.osm.pbf
+    geogrist measure --overture --tiger --urls /regions.txt /pbf/florida-latest.osm.pbf
 ```
 
 Add `--user "$(id -u):$(id -g)"` to keep the files in `work/` owned by you.
@@ -98,7 +98,7 @@ With Docker, run the pipeline before the geocoder and let the geocoder only serv
 ```yaml
 services:
   pipeline:
-    image: traccar-geocoder-pipeline
+    image: geogrist
     command: ["prepare", "--config", "/config/pipeline.toml"]
     volumes: ["./pipeline.toml:/config/pipeline.toml:ro", "./work:/work", "./data:/data"]
   geocoder:

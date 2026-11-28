@@ -1,8 +1,8 @@
-# traccar-geocoder data pipeline.
+# Geogrist: open map data prepared for traccar-geocoder.
 #
-#   docker build -t traccar-geocoder-pipeline .   # --build-arg GEOCODER_VERSION=1.1.3
+#   docker build -t geogrist .   # --build-arg GEOCODER_VERSION=1.1.3
 #   docker run --rm -v "$PWD/work:/work" -v /path/to/pbf:/pbf:ro \
-#       traccar-geocoder-pipeline measure --overture /pbf/berlin-latest.osm.pbf
+#       geogrist measure --overture /pbf/berlin-latest.osm.pbf
 ARG GEOCODER_VERSION=1.1.3
 
 # The index builder from the traccar-geocoder image (Debian trixie, like this image), so

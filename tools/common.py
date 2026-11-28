@@ -86,7 +86,7 @@ def poly_wkt(url):
     os.makedirs(os.path.dirname(cache), exist_ok=True)
     if not os.path.exists(cache):
         poly_url = re.sub(r"-latest\.osm\.pbf$", ".poly", url)
-        req = urllib.request.Request(poly_url, headers={"User-Agent": "traccar-geocoder-measure"})
+        req = urllib.request.Request(poly_url, headers={"User-Agent": "geogrist"})
         with urllib.request.urlopen(req, timeout=60) as r, open(cache, "wb") as out:
             out.write(r.read())
     lines = [l.strip() for l in open(cache)][1:]

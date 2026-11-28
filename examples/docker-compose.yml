@@ -8,7 +8,7 @@
 
 services:
   pipeline:
-    build: ..                      # or an image you built: traccar-geocoder-pipeline
+    build: ..                      # or an image you built: geogrist
     command: ["prepare", "--config", "/config/pipeline.toml"]
     volumes:
       - ./pipeline.toml:/config/pipeline.toml:ro
