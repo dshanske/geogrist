@@ -49,6 +49,7 @@ DuckDB downloads its `httpfs` and `spatial` extensions on first use.
 | `PIPELINE_DUCKDB_MEMORY` | `6GB` | DuckDB memory limit; larger jobs spill to `work/duckdb-tmp` |
 | `PIPELINE_NAME_LANGUAGES` | `en` | languages whose area names test points accept besides the local name: comma-separated codes, or `all` |
 | `PIPELINE_LOCAL_NAMES` | `1` | also accept area names in the country's official languages (from Unicode CLDR); `0` turns it off |
+| `PIPELINE_TERRITORIES` | `data/territories.csv` | how test points in territories with Overture-only codes are scored |
 | `PIPELINE_KEEP_DOWNLOADS` | off | `1` keeps source archives after conversion (the NAD zip, 8.5 GB); otherwise they are deleted and a new release is downloaded again |
 
 ## Preparing servers
@@ -141,7 +142,9 @@ Score a traccar-geocoder server before and after a change, on real addresses wit
    .venv/bin/python tools/evaluate.py compare work/before.json work/after.json
    ```
 
-Each field (country code, state, county, city, road, house number) is scored as correct, another valid level (a borough for a city), wrong, or missing, per extract and per address source. Points from a source the pipeline merges measure coverage gained; hold them out of the merge to keep the score honest. `tests/cases.csv` lists known problem points (border cells, enclaves, New York boroughs, Berlin), reported pass or fail on every run.
+Each field (country code, state, county, city, road, house number) is scored as correct, another valid level (a borough for a city), wrong, or missing, per extract and per address source. Points from a source the pipeline merges measure coverage gained; hold them out of the merge to keep the score honest. The harness does not decide disputed borders. Expected countries follow the test data's source (Overture divisions), and `data/territories.csv` says how to score the territories Overture gives codes of its own, such as the West Bank: which ISO code to expect, if any, and which other answers to report as "disputed", counted apart from correct and wrong. Edit it, or empty it to turn the mapping off; the file explains its columns. Regenerate the test points afterwards.
+
+`tests/cases.csv` lists known problem points (border cells, enclaves, New York boroughs, Berlin), reported pass or fail on every run.
 
 ## Data licenses
 

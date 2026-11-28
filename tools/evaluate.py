@@ -9,10 +9,13 @@
       Query /reverse for every test point (from testpoints.py) and every curated case,
       and score each field:
         correct   the answer is one of the expected names;
-        other     (city, county) a real area the point lies in, but another level or
-                  kind than expected, e.g. a borough for a city;
+        other     a real area the point lies in, but another level or kind than
+                  expected: a borough for a city, "Galway Municipal District" for
+                  Galway, or the expected name given in another field;
         postal    (city) not the municipality, but the postal city or town the address
                   itself uses, as US addresses often do;
+        disputed  (country) in a territory listed in data/territories.csv, another code
+                  that file allows there; reported separately, neither right nor wrong;
         wrong     an area the point is not in;
         missing   no answer for a field that has an expected value;
         no_truth  nothing to check against.
@@ -41,7 +44,24 @@ from concurrent.futures import ThreadPoolExecutor
 from common import norm_place
 
 FIELDS = ["country_code", "state", "county", "city", "road", "house_number"]
-VERDICTS = ["correct", "other", "postal", "wrong", "missing", "no_truth"]
+VERDICTS = ["correct", "other", "postal", "disputed", "wrong", "missing", "no_truth"]
+
+# Names of administrative units that wrap a place's name: "Galway Municipal District",
+# "The Municipal District of Athy". Such an answer is the right place at another level.
+UNIT_PREFIXES = ("the municipal district of ", "municipal district of ", "the borough of ",
+                 "metropolitan borough of ", "london borough of ", "royal borough of ")
+UNIT_SUFFIXES = (" municipal district", " metropolitan district", " local electoral area", " electoral division")
+
+
+def strip_unit(name):
+    n = name.lower().strip()
+    for p in UNIT_PREFIXES:
+        if n.startswith(p):
+            return n[len(p):]
+    for suf in UNIT_SUFFIXES:
+        if n.endswith(suf):
+            return n[: -len(suf)]
+    return None
 
 STREET_WORDS = {
     "street": "st", "avenue": "ave", "av": "ave", "road": "rd", "drive": "dr", "boulevard": "blvd",
@@ -77,7 +97,7 @@ def norm_number(s):
     return fold(s).replace(" ", "")
 
 
-def score_field(field, answer, point):
+def score_field(field, answer, point, answers=None):
     truth = point.get("truth", {})
     if field in ("road", "house_number"):
         addr = point.get("address") or {}
@@ -94,13 +114,23 @@ def score_field(field, answer, point):
             return "no_truth"
         if not answer:
             return "missing"
-        return "correct" if answer.lower() in want else "wrong"
+        if answer.lower() in want:
+            return "correct"
+        return "disputed" if answer.lower() in truth.get("country_disputed", []) else "wrong"
     if not answer:
+        # The expected name answered in another field: a different level, not missing
+        # (Ireland's counties are Overture regions, but the indexer's counties).
+        others = [v for k, v in (answers or {}).items() if k != field and k in ("state", "county", "city") and v]
+        if want and any(norm_area(o) == norm_area(w) for o in others for w in want):
+            return "other"
         return "missing" if want else "no_truth"
     a = norm_area(answer)
     if any(a == norm_area(w) for w in want):
         return "correct"
     if any(a == norm_area(w) for w in truth.get("within", [])):
+        return "other"
+    core = strip_unit(answer)
+    if core and any(norm_area(core) == norm_area(w) for w in want + truth.get("within", [])):
         return "other"
     postal = (point.get("address") or {}).get("city")
     if field == "city" and postal and a == norm_area(postal):
@@ -188,7 +218,7 @@ def cmd_run(args):
     results = {"server": args.server, "points": {}, "cases": {}}
     summary = defaultdict(lambda: defaultdict(Counter))  # set -> source -> "field:verdict"
     for p, a in zip(points, answers[: len(points)]):
-        verdicts = {f: ("error" if "_error" in a else score_field(f, a.get(f), p)) for f in FIELDS}
+        verdicts = {f: ("error" if "_error" in a else score_field(f, a.get(f), p, a)) for f in FIELDS}
         results["points"][f"{p['set']}/{p['id']}"] = {
             "set": p["set"], "source": p["source"], "lat": p["lat"], "lon": p["lon"],
             "answer": {f: a.get(f) for f in FIELDS}, "verdicts": verdicts,
@@ -225,7 +255,7 @@ def print_summary(summary):
             print(f"  {'':14}" + "".join(f"{v:>10}" for v in VERDICTS + ["error"]))
             for f in FIELDS:
                 row = [c[f"{f}:{v}"] for v in VERDICTS + ["error"]]
-                checked = sum(row[:5])
+                checked = sum(row[:6])
                 pct = f"{100 * row[0] / checked:5.1f}% correct" if checked else ""
                 print(f"  {f:14}" + "".join(f"{x:>10}" for x in row) + f"   {pct}")
 
@@ -233,7 +263,8 @@ def print_summary(summary):
 def cmd_compare(args):
     old = json.load(open(args.old))
     new = json.load(open(args.new))
-    rank = {"correct": 0, "other": 1, "postal": 1, "no_truth": 2, "missing": 3, "wrong": 3, "error": 4}
+    rank = {"correct": 0, "other": 1, "postal": 1, "disputed": 1, "no_truth": 2, "missing": 3, "wrong": 3,
+            "error": 4}
     changes = defaultdict(lambda: defaultdict(list))  # field -> kind -> examples
     for pid, n in new["points"].items():
         o = old["points"].get(pid)

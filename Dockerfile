@@ -35,6 +35,7 @@ c.execute(\"SET extension_directory = '/opt/duckdb-extensions'\"); \
 
 COPY tools/ tools/
 COPY tests/ tests/
+COPY data/ data/
 COPY docker-entrypoint.sh /usr/local/bin/
 ENV PIPELINE_WORK=/work
 VOLUME /work

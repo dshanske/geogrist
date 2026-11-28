@@ -1,0 +1,22 @@
+# Territories without an ISO 3166-1 code of their own in Overture Maps, and how test
+# points in them are scored. Used by tools/testpoints.py; edit freely.
+#
+# The test harness does not decide disputed borders. Expected country codes come from
+# the test data's source (Overture divisions). Overture gives some territories its own
+# codes, starting with X. This file maps those codes to the ISO code the test points
+# expect, and lists other codes a geocoder may answer there. Those answers are reported
+# as "disputed": counted separately, neither correct nor wrong.
+#
+# Columns:
+#   overture_code  the code Overture uses for the territory (lower case)
+#   iso_code       the ISO 3166-1 code test points expect; empty to expect nothing, so
+#                  the country field is not scored there
+#   also_answers   other codes reported as "disputed" there, separated by |; may be empty
+#   territory      a neutral geographic name, for people reading this file
+#
+# Without a row, Overture's code is used as it is. An empty file (or one with only these
+# comments) turns the mapping off. Another file: --territories FILE or
+# PIPELINE_TERRITORIES. Regenerate the test points after editing.
+overture_code,iso_code,also_answers,territory
+xw,ps,il,West Bank
+xg,ps,,Gaza Strip

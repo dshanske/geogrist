@@ -32,9 +32,11 @@ these points out of it, or address scores for that source become circular.
 """
 
 import argparse
+import csv
 import json
 import os
 import random
+from collections import Counter
 
 import osmium
 
@@ -143,6 +145,25 @@ def pick_names(primary, common, country):
     return out
 
 
+# How Overture's codes for territories without an ISO 3166-1 code of their own are
+# scored: data/territories.csv (instructions inside), or --territories / PIPELINE_TERRITORIES.
+TERRITORIES_FILE = os.environ.get("PIPELINE_TERRITORIES") or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "territories.csv")
+TERRITORIES = {}  # overture code -> (expected ISO code or None, [codes reported as disputed])
+
+
+def load_territories(path):
+    rows = [line for line in open(path, encoding="utf-8") if line.strip() and not line.lstrip().startswith("#")]
+    table = {}
+    for row in csv.DictReader(rows):
+        code = (row.get("overture_code") or "").strip().lower()
+        if not code:
+            continue
+        iso = (row.get("iso_code") or "").strip().lower() or None
+        also = [x.strip().lower() for x in (row.get("also_answers") or "").split("|") if x.strip()]
+        table[code] = (iso, also)
+    return table
+
 FIELD_OF_SUBTYPE = {"country": "country", "region": "state", "county": "county",
                     "locality": "city", "localadmin": "city"}
 
@@ -167,7 +188,13 @@ def overture_truth(release, bounds):
             best[(pid, field)] = size
             t[field] = names
             if field == "country":
-                t["country_code"] = [country.lower()] if country else []
+                code = country.lower() if country else None
+                iso, claimants = TERRITORIES.get(code, (code, []))
+                t["country_code"] = [iso] if iso else []
+                if claimants:
+                    t["country_disputed"] = claimants
+                else:
+                    t.pop("country_disputed", None)
     return truth
 
 
@@ -221,10 +248,14 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--languages", help="name languages kept besides the local name, comma-separated "
                     "or 'all' (default PIPELINE_NAME_LANGUAGES, else en)")
+    ap.add_argument("--territories", help=f"territory scoring table (default {TERRITORIES_FILE})")
     ap.add_argument("--no-local-names", action="store_true",
                     help="don't add names in each country's official languages (PIPELINE_LOCAL_NAMES=0)")
     args = ap.parse_args()
-    global NAME_LANGUAGES, LOCAL_NAMES
+    global NAME_LANGUAGES, LOCAL_NAMES, TERRITORIES
+    territories = args.territories or TERRITORIES_FILE
+    TERRITORIES = load_territories(territories) if os.path.exists(territories) else {}
+    log(f"territories: {len(TERRITORIES)} from {territories}" if TERRITORIES else "territories: none")
     if args.languages:
         NAME_LANGUAGES = args.languages
     if args.no_local_names:
@@ -259,6 +290,8 @@ def main():
             have = {p[1] for p in points}
             points += [("osm", *p) for p in extra if p[0] not in have][: args.n - len(points)]
 
+        # Keep only points in countries the extract has OSM data for: an extract's polygon
+        # reaches past its borders, where other sources have addresses the index lacks.
         c = duck()
         c.execute("CREATE OR REPLACE TEMP TABLE pts (id VARCHAR, lon DOUBLE, lat DOUBLE)")
         c.executemany("INSERT INTO pts VALUES (?, ?, ?)", [(p[1], p[2], p[3]) for p in points])
@@ -277,6 +310,17 @@ def main():
                 base["city"] = t.get("city", []) + [x for x in overture_city if x not in t.get("city", [])]
                 base["within"] = t["within"] + [x for x in overture_within if x not in t["within"]]
 
+        def country_of(pid):
+            return tuple(truth.get(pid, {}).get("country_code") or ())
+        osm_countries = Counter(country_of(p[1]) for p in points if p[0] == "osm")
+        osm_total = sum(osm_countries.values()) or 1
+        covered = {cc for cc, n in osm_countries.items() if cc and n / osm_total >= 0.02}
+        dropped = Counter(p[0] for p in points if p[0] != "osm" and country_of(p[1]) not in covered)
+        if dropped:
+            log("  dropping points outside the extract's countries: "
+                + ", ".join(f"{src} {n}" for src, n in dropped.items()))
+            points = [p for p in points if p[0] == "osm" or country_of(p[1]) in covered]
+
         out = os.path.join(out_dir, name.replace("-latest.osm.pbf", "") + ".jsonl")
         with open(out, "w") as fh:
             for src, pid, lon, lat, number, street, city in points:
@@ -285,8 +329,8 @@ def main():
                     "address": {"number": number, "street": street, "city": city},
                     "truth": truth.get(pid, {}),
                 }, ensure_ascii=False) + "\n")
-        counts = {s: sum(1 for p in points if p[0] == s) for s in sources}
-        log(f"  wrote {len(points)} points to {out}: " + ", ".join(f"{s} {n}" for s, n in counts.items()))
+        counts = {src: sum(1 for p in points if p[0] == src) for src in sources}
+        log(f"  wrote {len(points)} points to {out}: " + ", ".join(f"{src} {n}" for src, n in counts.items()))
 
 
 if __name__ == "__main__":
