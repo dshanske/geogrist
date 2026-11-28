@@ -6,7 +6,7 @@ Prepares data for [traccar-geocoder](https://github.com/traccar/traccar-geocoder
 - addresses from the US National Address Database and Overture, deduplicated against OSM;
 - extracts filtered down to what the indexer reads.
 
-Work in progress. So far there is a measurement tool.
+Work in progress: it prepares and indexes servers with caching (enhancement stages so far: filtering), and has tools to measure extracts and score indexes.
 
 Licensed under the Apache License 2.0, like traccar-geocoder.
 
@@ -47,7 +47,59 @@ DuckDB downloads its `httpfs` and `spatial` extensions on first use.
 | `PIPELINE_WORK` | `work/` beside `tools/` (`/work` in Docker) | working files |
 | `PIPELINE_URL_SOURCES` | none | colon-separated files to search for Geofabrik URLs, as well as `--urls` |
 | `PIPELINE_DUCKDB_MEMORY` | `6GB` | DuckDB memory limit; larger jobs spill to `work/duckdb-tmp` |
+| `PIPELINE_NAME_LANGUAGES` | `en` | languages whose area names test points accept besides the local name: comma-separated codes, or `all` |
+| `PIPELINE_LOCAL_NAMES` | `1` | also accept area names in the country's official languages (from Unicode CLDR); `0` turns it off |
 | `PIPELINE_KEEP_DOWNLOADS` | off | `1` keeps source archives after conversion (the NAD zip, 8.5 GB); otherwise they are deleted and a new release is downloaded again |
+
+## Preparing servers
+
+`prepare` downloads each server's extracts, runs the enhancement stages and builds its index, but only when needed. A restart with an up-to-date index finishes in seconds. Describe your servers in a TOML file. One server is the usual case (`examples/pipeline.toml`):
+
+```toml
+[defaults]
+max_age = "30d"          # rebuild monthly...
+check_sources = true     # ...but only if an extract changed
+
+[servers.geocoder]
+data_dir = "/data/geocoder"
+regions = ["https://download.geofabrik.de/north-america/us/florida-latest.osm.pbf"]
+```
+
+Several servers work too. `examples/home-and-travel.toml` has a "home" server for the areas you are usually in, and a "travel" server rebuilt from a list you edit whenever you travel. A client that asks servers in order, such as Simple Location, uses both. The split keeps the everyday index small, and a trip's rebuild never touches it.
+
+| Server setting | Default | |
+|---|---|---|
+| `data_dir` | required | the geocoder's data folder: `pbf/`, `index/` and `pipeline.json` (what the index was built from) go there |
+| `regions` / `regions_file` | required | `.osm.pbf` URLs, or a file listing them one per line |
+| `max_age` | `30d` | rebuild after this long (`12h`, `30d`, ...), or `off` |
+| `check_sources` | `true` | after `max_age`, rebuild only if an extract changed on its server |
+| `stages` | `["filter"]` | enhancements, in order; `filter` keeps only what the indexer reads |
+| `street_level`, `admin_level`, `all_roads` | | passed to build-index; give the server the same levels |
+
+A server is rebuilt when:
+- it has no index;
+- its settings, the pipeline version or the traccar-geocoder version changed;
+- `max_age` has passed and a source changed (or `check_sources = false`);
+- it is forced, with `prepare --force` or a file named `rebuild` in its data folder.
+
+The index is built into `index.new` and renamed into place. A running server keeps answering from the old index until it restarts, because it maps the index files when it starts, so the only downtime is the restart.
+
+With Docker, run the pipeline before the geocoder and let the geocoder only serve (`examples/docker-compose.yml`):
+
+```yaml
+services:
+  pipeline:
+    image: traccar-geocoder-pipeline
+    command: ["prepare", "--config", "/config/pipeline.toml"]
+    volumes: ["./pipeline.toml:/config/pipeline.toml:ro", "./work:/work", "./data:/data"]
+  geocoder:
+    image: traccar/traccar-geocoder:1.1.3
+    command: ["serve"]
+    depends_on: {pipeline: {condition: service_completed_successfully}}
+    volumes: ["./data/geocoder:/data"]
+```
+
+For scheduled refreshes, `prepare --rebuilt-exit-code 3` exits with 3 when it rebuilt something, so a cron job can restart only then. `status` shows what each index was built from, and whether the config changed since. The pipeline image includes traccar-geocoder's `build-index` (`--build-arg GEOCODER_VERSION=...`, matching the server image). Without Docker or `build-index`, `prepare` writes `pbf/` and removes the index, and the geocoder image builds it on start.
 
 ## Measuring extracts
 
@@ -62,6 +114,34 @@ For each extract, it reports how much `osmium tags-filter` shrinks it, which bou
 - `--nad` (US only): National Address Database points by state, placement and source. Download the text release to `work/nad/TXT.zip` first (about 8.5 GB, from https://data.transportation.gov/d/fc2s-wawr); it is converted once to `work/nad/nad.parquet` (about 1.7 GB), and the zip is deleted unless `PIPELINE_KEEP_DOWNLOADS` is set.
 
 `--urls` names any text file containing the extracts' Geofabrik URLs (a regions list, a compose file); they locate each extract's `.poly`. Working files go to `work/` (or `PIPELINE_WORK`) and are reused.
+
+## Testing an index
+
+Score a traccar-geocoder server before and after a change, on real addresses with known answers.
+
+1. Build test points for each extract, sampled from OSM, Overture and (US) NAD addresses. Each point records its own address and the areas it lies in: Census TIGER/Line state, county and place in the US, Overture divisions everywhere. Area names are kept in their local form, in the country's official languages and in `PIPELINE_NAME_LANGUAGES`.
+
+   ```sh
+   .venv/bin/python tools/testpoints.py --urls regions.txt --n 1500 EXTRACT.osm.pbf...   # -> work/tests/*.jsonl
+   ```
+
+2. Run a test server on the index to score, with its own data folder and key:
+
+   ```sh
+   .venv/bin/python tools/evaluate.py init-key /srv/geocoder-test      # prints the key
+   docker run -d --name geocoder-test -p 3020:3000 -v /srv/geocoder-test:/data traccar/traccar-geocoder:1.1.3
+   ```
+
+   (copy the extracts, or the pipeline's output, into `/srv/geocoder-test/pbf/` first; the image builds the index, then serves). An existing server works too, with a key from its dashboard.
+
+3. Score it, then compare runs:
+
+   ```sh
+   .venv/bin/python tools/evaluate.py run --server http://localhost:3020 --key KEY --out work/before.json work/tests/*.jsonl
+   .venv/bin/python tools/evaluate.py compare work/before.json work/after.json
+   ```
+
+Each field (country code, state, county, city, road, house number) is scored as correct, another valid level (a borough for a city), wrong, or missing, per extract and per address source. Points from a source the pipeline merges measure coverage gained; hold them out of the merge to keep the score honest. `tests/cases.csv` lists known problem points (border cells, enclaves, New York boroughs, Berlin), reported pass or fail on every run.
 
 ## Data licenses
 

@@ -1,0 +1,13 @@
+# One traccar-geocoder server. Paths are relative to this file, or absolute; in Docker,
+# they are paths inside the pipeline container.
+
+[defaults]
+max_age = "30d"          # rebuild monthly...
+check_sources = true     # ...but only if an extract changed
+
+[servers.geocoder]
+data_dir = "/data/geocoder"
+regions = [
+    "https://download.geofabrik.de/north-america/us/florida-latest.osm.pbf",
+    "https://download.geofabrik.de/europe/germany/berlin-latest.osm.pbf",
+]

@@ -2,14 +2,30 @@
 # Subcommands of the pipeline image. Anything else is run as a command.
 set -eu
 case "${1:-help}" in
+	prepare | status)
+		exec python /app/tools/pipeline.py "$@"
+		;;
 	measure)
 		shift
 		exec python /app/tools/measure.py "$@"
 		;;
+	testpoints)
+		shift
+		exec python /app/tools/testpoints.py "$@"
+		;;
+	evaluate)
+		shift
+		exec python /app/tools/evaluate.py "$@"
+		;;
 	help | -h | --help)
-		echo "Usage: docker run ... IMAGE measure [options] EXTRACT.osm.pbf..."
+		echo "Usage: docker run ... IMAGE COMMAND [options]"
 		echo
-		python /app/tools/measure.py --help
+		echo "Commands (each takes --help):"
+		echo "  prepare      download, enhance and index each configured server, when needed"
+		echo "  status       what each server's index was built from, and when"
+		echo "  measure      what extracts give the indexer, compared with other sources"
+		echo "  testpoints   build test points with known answers"
+		echo "  evaluate     score a geocoder server against test points; compare runs"
 		;;
 	*)
 		exec "$@"

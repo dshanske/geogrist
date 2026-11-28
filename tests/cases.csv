@@ -1,0 +1,14 @@
+id,set,lat,lon,field,expected,note
+staten-island-travis-state,us-northeast,40.5926,-74.1906,state,New York,"border-cell bug: answered New Jersey (traccar-geocoder#23, fixed in 1.1.3)"
+staten-island-charleston-state,us-northeast,40.5350,-74.2370,state,New York,"border-cell bug, next to the Arthur Kill"
+staten-island-bloomfield-state,us-northeast,40.6170,-74.1780,state,New York,border-cell bug
+staten-island-travis-county,us-northeast,40.5926,-74.1906,county,Richmond County,
+morrisville-pa-state,us-northeast,40.2112,-74.7877,state,Pennsylvania,"border-cell bug: answered New Jersey, across from Trenton"
+morrisville-pa-city,us-northeast,40.2112,-74.7877,city,Morrisville,
+falls-township-pa-state,us-northeast,40.1790,-74.7900,state,Pennsylvania,border-cell bug
+liberty-island-state,us-northeast,40.6892,-74.0445,state,New York,New York enclave inside Jersey City's boundary
+liberty-island-city,us-northeast,40.6892,-74.0445,city,!Jersey City,inner rings ignored: answered Jersey City
+queens-city,us-northeast,40.7282,-73.7949,city,New York|New York City|City of New York|Queens,"NYC boroughs had no city (traccar-geocoder#24, fixed in 1.1.3)"
+brooklyn-city,us-northeast,40.6782,-73.9442,city,New York|New York City|City of New York|Brooklyn,NYC boroughs had no city
+berlin-dahlem-city,berlin,52.467461,13.26637,city,Berlin|Steglitz-Zehlendorf|Dahlem,"Pücklerstraße; answered Teltow, a Brandenburg town"
+berlin-dahlem-not-teltow,berlin,52.467461,13.26637,city,!Teltow,

@@ -30,66 +30,22 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 import time
-import urllib.request
 from collections import Counter, defaultdict
 
 import osmium
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-# Downloads, filtered extracts and converted sources. Large; never committed.
-WORK = os.environ.get("PIPELINE_WORK") or os.path.join(os.path.dirname(HERE), "work")
+from common import (
+    TIGER_YEAR, duck, filter_extract, human, known_urls, log, norm_place, overture_release,
+    place_keys, poly_wkt, prepare_nad, tiger, us_counties,
+)
 
-# What build_index.cpp (v1.1.3) reads. tags-filter keeps the nodes of matching ways
-# and the members of matching relations.
-FILTER_EXPRESSIONS = [
-    "nw/addr:housenumber",
-    "w/addr:interpolation",
-    "w/highway",
-    "n/place",
-    "wr/boundary=administrative,place,postal_code",
-]
-
-# Files scanned for Geofabrik URLs, to find each extract's .poly: PIPELINE_URL_SOURCES
-# (colon-separated) plus any --urls.
-URL_SOURCES = [p for p in os.environ.get("PIPELINE_URL_SOURCES", "").split(":") if p]
 
 BOUNDARY_KINDS = ("administrative", "place", "postal_code")
 
 
-def log(*args):
-    print(*args, file=sys.stderr, flush=True)
-
-
-def human(n):
-    for unit in ("B", "KB", "MB", "GB"):
-        if n < 1024 or unit == "GB":
-            return f"{n:.1f} {unit}" if unit != "B" else f"{n} B"
-        n /= 1024
-
-
 # --- Step 1: filter ---------------------------------------------------------------
-
-def filtered_path(src):
-    os.makedirs(os.path.join(WORK, "filtered"), exist_ok=True)
-    return os.path.join(WORK, "filtered", os.path.basename(src))
-
-
-def filter_extract(src):
-    dest = filtered_path(src)
-    if os.path.exists(dest) and os.path.getmtime(dest) >= os.path.getmtime(src):
-        log(f"  filtered copy up to date: {dest}")
-    else:
-        log(f"  filtering into {dest} ...")
-        t = time.time()
-        subprocess.run(
-            ["osmium", "tags-filter", "--overwrite", "-o", dest, src] + FILTER_EXPRESSIONS,
-            check=True,
-        )
-        log(f"  filtered in {time.time() - t:.0f}s")
-    return dest
 
 
 # --- Step 2 and 3: analyse ----------------------------------------------------------
@@ -260,80 +216,6 @@ def summarise(s):
 
 # --- Step 4: Overture -----------------------------------------------------------------
 
-def known_urls(extra):
-    urls = {}
-    for f in URL_SOURCES + (extra or []):
-        try:
-            text = open(f).read()
-        except OSError:
-            continue
-        for line in text.splitlines():
-            line = line.split("#", 1)[0]
-            for u in re.findall(r"https://\S+?\.osm\.pbf", line):
-                urls[os.path.basename(u)] = u
-    return urls
-
-
-def poly_wkt(url):
-    """Geofabrik .poly for an extract URL, as WKT (outer rings only, holes subtracted)."""
-    from shapely.geometry import Polygon
-    from shapely.ops import unary_union
-
-    cache = os.path.join(WORK, "poly", os.path.basename(url).replace("-latest.osm.pbf", ".poly"))
-    os.makedirs(os.path.dirname(cache), exist_ok=True)
-    if not os.path.exists(cache):
-        poly_url = re.sub(r"-latest\.osm\.pbf$", ".poly", url)
-        req = urllib.request.Request(poly_url, headers={"User-Agent": "traccar-geocoder-measure"})
-        with urllib.request.urlopen(req, timeout=60) as r, open(cache, "wb") as out:
-            out.write(r.read())
-    lines = [l.strip() for l in open(cache)][1:]
-    outers, holes, ring, hole = [], [], None, False
-    for l in lines:
-        if ring is None:
-            if l == "END":
-                break
-            hole, ring = l.startswith("!"), []
-        elif l == "END":
-            (holes if hole else outers).append(Polygon(ring))
-            ring = None
-        else:
-            x, y = l.split()[:2]
-            ring.append((float(x), float(y)))
-    geom = unary_union(outers)
-    if holes:
-        geom = geom.difference(unary_union(holes))
-    return geom.wkt, geom.bounds
-
-
-_duck = None
-
-
-def duck():
-    global _duck
-    if _duck is None:
-        import duckdb
-        _duck = duckdb.connect()
-        if os.environ.get("PIPELINE_DUCKDB_EXTENSIONS"):  # preinstalled in the Docker image
-            _duck.execute(f"SET extension_directory = '{os.environ['PIPELINE_DUCKDB_EXTENSIONS']}'")
-        for e in ("httpfs", "spatial"):
-            _duck.install_extension(e)
-            _duck.load_extension(e)
-        _duck.execute("SET s3_region='us-west-2'")
-        # Large sorts (the NAD conversion) spill to disk instead of exhausting RAM.
-        tmp = os.path.join(WORK, "duckdb-tmp")
-        os.makedirs(tmp, exist_ok=True)
-        _duck.execute(f"SET temp_directory = '{tmp}'")
-        _duck.execute(f"SET memory_limit = '{os.environ.get('PIPELINE_DUCKDB_MEMORY', '6GB')}'")
-        _duck.execute("SET preserve_insertion_order = false")
-    return _duck
-
-
-def overture_release():
-    rows = duck().execute(
-        "SELECT file FROM glob('s3://overturemaps-us-west-2/release/*/theme=divisions/type=division_area/*')"
-    ).fetchall()
-    return sorted({r[0].split("/")[4] for r in rows})[-1]
-
 
 def overture_counts(release, wkt, bounds):
     base = f"s3://overturemaps-us-west-2/release/{release}"
@@ -371,65 +253,6 @@ def overture_counts(release, wkt, bounds):
 
 
 # --- US sources: TIGER/Line and the National Address Database --------------------------
-
-TIGER_YEAR = 2026
-TIGER_BASE = f"https://www2.census.gov/geo/tiger/TIGER{TIGER_YEAR}"
-NAD_URL = "https://data.transportation.gov/download/fc2s-wawr/application%2Fx-zip-compressed"
-NAD_PARQUET = os.path.join(WORK, "nad", "nad.parquet")
-# Keep source archives (the 8.5 GB NAD zip) after converting them; by default they are
-# deleted, and a new release is downloaded again.
-KEEP_DOWNLOADS = os.environ.get("PIPELINE_KEEP_DOWNLOADS", "").lower() in ("1", "true", "yes")
-
-
-def fetch(url, dest):
-    """Download url to dest once, through a .part file. Returns dest."""
-    if os.path.exists(dest):
-        return dest
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    log(f"    downloading {url}")
-    subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", dest + ".part", url], check=True)
-    os.replace(dest + ".part", dest)
-    time.sleep(0.5)  # gentle with census.gov
-    return dest
-
-
-def tiger(layer, key):
-    """Local path of a TIGER zip, e.g. tiger('PLACE', '44') -> tl_2026_44_place.zip."""
-    name = f"tl_{TIGER_YEAR}_{key}_{layer.lower()}.zip"
-    return "/vsizip/" + fetch(f"{TIGER_BASE}/{layer}/{name}", os.path.join(WORK, "tiger", layer.lower(), name))
-
-
-def us_counties(wkt):
-    """US counties intersecting the polygon: [(GEOID, STATEFP, STUSPS)]."""
-    c = duck()
-    return c.execute(f"""
-        SELECT co.GEOID, co.STATEFP, st.STUSPS
-        FROM ST_Read('{tiger("COUNTY", "us")}') co
-        JOIN ST_Read('{tiger("STATE", "us")}') st USING (STATEFP)
-        WHERE ST_Intersects(co.geom, ST_GeomFromText('{wkt}'))
-        ORDER BY 1
-    """).fetchall()
-
-
-SUFFIXES = (" charter township", " township", " town", " city", " village", " borough", " plantation", " cdp")
-PREFIXES = ("city of ", "town of ", "village of ", "borough of ", "township of ", "charter township of ")
-
-
-def norm_place(name):
-    n = name.lower().strip()
-    for p in PREFIXES:
-        if n.startswith(p):
-            n = n[len(p):]
-    for suf in SUFFIXES:
-        if n.endswith(suf):
-            n = n[: -len(suf)]
-    return n.replace("saint ", "st ").replace("st. ", "st ").strip()
-
-
-def place_keys(name):
-    """Normalised forms of a TIGER name: 'San Buenaventura (Ventura)' gives both names."""
-    m = re.match(r"^(.*?)\s*\((.*)\)\s*$", name)
-    return {norm_place(x) for x in (m.groups() if m else (name,))}
 
 
 def tiger_counts(wkt, counties, osm_names):
@@ -474,44 +297,6 @@ def tiger_counts(wkt, counties, osm_names):
         "places": kinds,
         "address_range_segments": segs,
     }
-
-
-def prepare_nad():
-    """Download the NAD text release and convert it once to a Parquet file of the columns we use."""
-    if os.path.exists(NAD_PARQUET):
-        return NAD_PARQUET
-    nad_dir = os.path.dirname(NAD_PARQUET)
-    zip_path = os.path.join(nad_dir, "TXT.zip")
-    if not os.path.exists(zip_path):
-        raise RuntimeError(f"{zip_path} missing; download it from {NAD_URL}")
-    txts = [n for n in subprocess.run(["unzip", "-Z1", zip_path], capture_output=True, text=True,
-                                      check=True).stdout.split() if n.lower().endswith(".txt")]
-    if not txts:
-        raise RuntimeError(f"no .txt inside {zip_path}")
-    txt = os.path.join(nad_dir, os.path.basename(txts[0]))
-    if not os.path.exists(txt):
-        log(f"  unzipping {txts[0]} (large) ...")
-        subprocess.run(["unzip", "-o", "-j", zip_path, txts[0], "-d", nad_dir], check=True)
-    log("  converting NAD to Parquet ...")
-    c = duck()
-    c.execute(f"""
-        COPY (
-            SELECT AddNo_Full AS number, StNam_Full AS street, Unit AS unit,
-                   Inc_Muni AS municipality, Post_City AS postal_city, Uninc_Comm AS community,
-                   County AS county, State AS state, Zip_Code AS postcode,
-                   TRY_CAST(Longitude AS DOUBLE) AS lon, TRY_CAST(Latitude AS DOUBLE) AS lat,
-                   Placement AS placement, Addr_Type AS addr_type, NAD_Source AS source
-            FROM read_csv('{txt}', header = true, all_varchar = true, quote = '"')
-            WHERE TRY_CAST(Longitude AS DOUBLE) IS NOT NULL
-            ORDER BY state, lat
-        ) TO '{NAD_PARQUET}.part' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 100000)
-    """)
-    os.replace(NAD_PARQUET + ".part", NAD_PARQUET)
-    os.remove(txt)
-    if not KEEP_DOWNLOADS:
-        log(f"  removing {zip_path} (set PIPELINE_KEEP_DOWNLOADS=1 to keep it)")
-        os.remove(zip_path)
-    return NAD_PARQUET
 
 
 def nad_counts(wkt, bounds):

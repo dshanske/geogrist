@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""Prepare traccar-geocoder data folders: download, enhance and index, only when needed.
+
+  pipeline.py prepare [--config pipeline.toml] [--server NAME]... [--force] [--rebuilt-exit-code N]
+  pipeline.py status  [--config pipeline.toml]
+
+The config (TOML) names one or more servers, each a traccar-geocoder data folder:
+
+  [defaults]                  # optional; any server setting
+  max_age = "30d"
+
+  [servers.geocoder]
+  data_dir = "/data/geocoder" # the folder the geocoder container mounts at /data
+  regions = ["https://download.geofabrik.de/europe/monaco-latest.osm.pbf"]
+  # regions_file = "regions.txt"  # instead: one URL per line, # comments
+
+Server settings (default):
+  data_dir        required. The pipeline writes pbf/ (what the index is built from),
+                  index/ and pipeline.json (what it was built from) there.
+  regions         list of Geofabrik (or other) .osm.pbf URLs, or
+  regions_file    a file listing them; relative paths are relative to the config file.
+  max_age         rebuild after this long: "30d", "12h", or "off" (30d).
+  check_sources   after max_age, rebuild only if a source changed (true).
+  stages          enhancements, in order (["filter"]). "filter" keeps only what the indexer
+                  reads; later stages add boundaries and addresses.
+  street_level, admin_level, all_roads
+                  passed to build-index, as the image's STREET_LEVEL, ADMIN_LEVEL and
+                  INDEX_ALL_ROADS do. Give the server the same levels.
+
+prepare rebuilds a server when there is no index, when the config, the pipeline or the
+index builder changed since the last build, when --force is given or a file named
+"rebuild" exists in data_dir, or when max_age has passed (and, with check_sources, a
+source changed). Otherwise it leaves the index alone and exits in seconds.
+
+The index is built into index.new and renamed into place. A running server keeps
+serving the old index (it maps the files at startup) until it is restarted, so the
+only downtime is the restart. Without build-index on the PATH, prepare deletes the
+index instead, and the geocoder image builds it when it starts.
+
+If a rebuild fails (a download, say), the old index stays in place and is still served;
+prepare then fails only for a server left without any index, or with --strict, so a
+geocoder that waits for it still starts. With --rebuilt-exit-code N, prepare exits with
+N when it rebuilt anything, so a scheduled job can restart only the servers that need it.
+"""
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import tomllib
+
+from common import WORK, filter_extract, log
+
+PIPELINE_VERSION = "0.1.0"  # bump when output changes, so indexes get rebuilt
+MANIFEST = "pipeline.json"
+DEFAULTS = {"max_age": "30d", "check_sources": True, "stages": ["filter"]}
+KNOWN = {"data_dir", "regions", "regions_file", "max_age", "check_sources", "stages",
+         "street_level", "admin_level", "all_roads"}
+STAGES = {"filter"}
+
+
+# --- Config ------------------------------------------------------------------------
+
+def parse_age(value):
+    if value in (None, False, "off", "never", 0):
+        return None
+    m = re.fullmatch(r"\s*(\d+)\s*([dhm])\s*", str(value))
+    if not m:
+        raise SystemExit(f"bad max_age {value!r}: use e.g. 30d, 12h or off")
+    return int(m.group(1)) * {"d": 86400, "h": 3600, "m": 60}[m.group(2)]
+
+
+def read_urls(path):
+    urls = []
+    with open(path) as fh:
+        for line in fh:
+            line = line.split("#", 1)[0].strip()
+            if line:
+                urls.append(line)
+    return urls
+
+
+def load_config(path):
+    with open(path, "rb") as fh:
+        cfg = tomllib.load(fh)
+    base = os.path.dirname(os.path.abspath(path))
+    defaults = {**DEFAULTS, **cfg.get("defaults", {})}
+    servers = {}
+    for name, raw in (cfg.get("servers") or {}).items():
+        s = {**defaults, **raw}
+        unknown = set(s) - KNOWN
+        if unknown:
+            raise SystemExit(f"server {name}: unknown settings {sorted(unknown)}")
+        if "data_dir" not in s:
+            raise SystemExit(f"server {name}: data_dir is required")
+        s["data_dir"] = os.path.join(base, s["data_dir"])
+        if "regions_file" in s:
+            s["regions_file"] = os.path.join(base, s["regions_file"])
+            s["regions"] = read_urls(s["regions_file"])
+        if not s.get("regions"):
+            raise SystemExit(f"server {name}: no regions (regions or regions_file)")
+        names = [os.path.basename(u) for u in s["regions"]]
+        if len(set(names)) != len(names):
+            raise SystemExit(f"server {name}: two regions share a file name")
+        bad = [st for st in s["stages"] if st not in STAGES]
+        if bad:
+            raise SystemExit(f"server {name}: unknown stages {bad}; known: {sorted(STAGES)}")
+        s["max_age_seconds"] = parse_age(s["max_age"])
+        servers[name] = s
+    if not servers:
+        raise SystemExit(f"{path}: no [servers.NAME] sections")
+    return servers
+
+
+# --- Builder -----------------------------------------------------------------------
+
+def builder_version():
+    """Identifies the index builder, so a new traccar-geocoder version triggers a rebuild."""
+    exe = shutil.which("build-index")
+    if not exe:
+        return None
+    if os.environ.get("GEOCODER_VERSION"):  # set in the Docker image
+        return os.environ["GEOCODER_VERSION"]
+    with open(exe, "rb") as fh:
+        return "sha256:" + hashlib.sha256(fh.read()).hexdigest()[:16]
+
+
+def fingerprint(s):
+    """What the index depends on, apart from source data."""
+    wanted = {k: s.get(k) for k in ("regions", "stages", "street_level", "admin_level", "all_roads")}
+    wanted["pipeline"] = PIPELINE_VERSION
+    wanted["builder"] = builder_version() or "geocoder-image"
+    return hashlib.sha256(json.dumps(wanted, sort_keys=True).encode()).hexdigest()[:16]
+
+
+# --- Sources -----------------------------------------------------------------------
+
+def remote_info(url):
+    """Size and Last-Modified the server reports, following redirects; {} if unknown."""
+    try:
+        out = subprocess.run(["curl", "-sIL", "--connect-timeout", "30", url],
+                             capture_output=True, text=True, timeout=120).stdout
+    except subprocess.TimeoutExpired:
+        return {}
+    info = {}
+    for line in out.replace("\r", "").splitlines():
+        k, _, v = line.partition(":")
+        k = k.strip().lower()
+        if k == "content-length":
+            info["size"] = int(v.strip())
+        elif k == "last-modified":
+            info["last_modified"] = v.strip()
+    return info
+
+
+def download(url, attempts=5):
+    """Download url into work/raw/ unless a complete copy is there; returns the path."""
+    dest = os.path.join(WORK, "raw", os.path.basename(url))
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    info = remote_info(url)
+    expected = info.get("size")
+    if os.path.exists(dest) and (expected is None or os.path.getsize(dest) == expected):
+        log(f"    have {os.path.basename(dest)}")
+        return dest, info
+    for attempt in range(1, attempts + 1):
+        log(f"    downloading {url} (attempt {attempt} of {attempts})")
+        r = subprocess.run(["curl", "-fsSL", "--connect-timeout", "30", "--retry", "3",
+                            "--retry-delay", "30", "-o", dest + ".part", url])
+        if r.returncode == 0:
+            have = os.path.getsize(dest + ".part")
+            if have > 0 and (expected is None or have == expected):
+                os.replace(dest + ".part", dest)
+                time.sleep(10)  # gentle with Geofabrik between extracts
+                return dest, info
+            log(f"    got {have} bytes, expected {expected}")
+        if os.path.exists(dest + ".part"):
+            os.remove(dest + ".part")
+        time.sleep(60 * attempt)
+    raise RuntimeError(f"could not download {url}")
+
+
+def sources_changed(s, manifest):
+    old = manifest.get("sources", {})
+    for url in s["regions"]:
+        now = remote_info(url)
+        was = old.get(url, {})
+        if not now:
+            log(f"    can't reach {url}; assuming unchanged")
+            continue
+        if now.get("last_modified") != was.get("last_modified") or now.get("size") != was.get("size"):
+            return f"{os.path.basename(url)} changed"
+    return None
+
+
+# --- Decide, build -----------------------------------------------------------------
+
+def read_manifest(data_dir):
+    try:
+        with open(os.path.join(data_dir, MANIFEST)) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def write_manifest(data_dir, manifest):
+    path = os.path.join(data_dir, MANIFEST)
+    with open(path + ".tmp", "w") as fh:
+        json.dump(manifest, fh, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+def now_iso():
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def age_seconds(iso):
+    try:
+        return (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(iso)).total_seconds()
+    except (TypeError, ValueError):
+        return float("inf")
+
+
+def decide(s, manifest, force):
+    """Why to rebuild, or None to keep the index."""
+    data_dir = s["data_dir"]
+    if force:
+        return "forced"
+    if os.path.exists(os.path.join(data_dir, "rebuild")):
+        return "rebuild file present"
+    if not os.path.exists(os.path.join(data_dir, "index", "geo_cells.bin")):
+        return "no index"
+    if manifest.get("fingerprint") != fingerprint(s):
+        return "config, pipeline or builder changed" if manifest else "index not built by the pipeline"
+    max_age = s["max_age_seconds"]
+    if max_age is None or age_seconds(manifest.get("built_at")) < max_age:
+        return None
+    if not s["check_sources"]:
+        return "max_age passed"
+    if age_seconds(manifest.get("checked_at")) < max_age:
+        return None
+    log("  max_age passed; checking sources ...")
+    reason = sources_changed(s, manifest)
+    if not reason:
+        manifest["checked_at"] = now_iso()
+        write_manifest(data_dir, manifest)
+    return reason
+
+
+def build(s):
+    data_dir = s["data_dir"]
+    pbf_dir = os.path.join(data_dir, "pbf")
+    os.makedirs(pbf_dir, exist_ok=True)
+
+    sources, outputs = {}, []
+    for url in s["regions"]:
+        raw, info = download(url)
+        sources[url] = info
+        path = raw
+        for stage in s["stages"]:
+            if stage == "filter":
+                path = filter_extract(path)
+        outputs.append(path)
+
+    # pbf/ holds exactly what the index is built from (the geocoder image builds from it
+    # when the pipeline has no build-index). Copy through a temporary name.
+    keep = set()
+    for path in outputs:
+        dest = os.path.join(pbf_dir, os.path.basename(path))
+        keep.add(os.path.basename(dest))
+        if not (os.path.exists(dest) and os.path.getsize(dest) == os.path.getsize(path)
+                and os.path.getmtime(dest) >= os.path.getmtime(path)):
+            shutil.copyfile(path, dest + ".part")
+            os.replace(dest + ".part", dest)
+    for name in os.listdir(pbf_dir):
+        if name not in keep:
+            log(f"    removing pbf/{name}, no longer used")
+            os.remove(os.path.join(pbf_dir, name))
+
+    index, new, old = (os.path.join(data_dir, d) for d in ("index", "index.new", "index.old"))
+    if shutil.which("build-index"):
+        shutil.rmtree(new, ignore_errors=True)
+        os.makedirs(new)
+        cmd = ["build-index", new] + [os.path.join(pbf_dir, n) for n in sorted(keep)]
+        if s.get("street_level"):
+            cmd += ["--street-level", str(s["street_level"])]
+        if s.get("admin_level"):
+            cmd += ["--admin-level", str(s["admin_level"])]
+        if s.get("all_roads"):
+            cmd += ["--all-roads"]
+        log(f"  building the index: {' '.join(cmd)}")
+        t = time.time()
+        subprocess.run(cmd, check=True)
+        log(f"  built in {time.time() - t:.0f}s")
+        # Swap in. A running server keeps the old files mapped until it restarts.
+        shutil.rmtree(old, ignore_errors=True)
+        if os.path.exists(index):
+            os.rename(index, old)
+        os.rename(new, index)
+        shutil.rmtree(old, ignore_errors=True)
+    else:
+        log("  no build-index here: removing the index so the geocoder image builds it on start")
+        shutil.rmtree(index, ignore_errors=True)
+
+    stamp = now_iso()
+    write_manifest(data_dir, {
+        "fingerprint": fingerprint(s), "built_at": stamp, "checked_at": stamp,
+        "pipeline": PIPELINE_VERSION, "builder": builder_version(),
+        "regions": s["regions"], "stages": s["stages"], "sources": sources,
+    })
+    flag = os.path.join(data_dir, "rebuild")
+    if os.path.exists(flag):
+        os.remove(flag)
+
+
+def cmd_prepare(args):
+    servers = load_config(args.config)
+    chosen = args.server or list(servers)
+    missing = [n for n in chosen if n not in servers]
+    if missing:
+        raise SystemExit(f"unknown servers {missing}; the config has {list(servers)}")
+    rebuilt, failed = [], []
+    for name in chosen:
+        s = servers[name]
+        log(f"{name}:")
+        os.makedirs(s["data_dir"], exist_ok=True)
+        reason = decide(s, read_manifest(s["data_dir"]), args.force)
+        if not reason:
+            log("  index is current; nothing to do")
+            continue
+        log(f"  rebuilding: {reason}")
+        try:
+            build(s)
+            rebuilt.append(name)
+        except Exception as e:  # keep the old index and carry on with other servers
+            usable = os.path.exists(os.path.join(s["data_dir"], "index", "geo_cells.bin"))
+            log(f"  FAILED: {type(e).__name__}: {e}; "
+                + ("the old index is unchanged and still served" if usable else "there is no index to serve"))
+            if not usable or args.strict:
+                failed.append(name)
+    if rebuilt:
+        print("rebuilt: " + " ".join(rebuilt))
+    if failed:
+        sys.exit(1)
+    if rebuilt and args.rebuilt_exit_code:
+        sys.exit(args.rebuilt_exit_code)
+
+
+def cmd_status(args):
+    for name, s in load_config(args.config).items():
+        m = read_manifest(s["data_dir"])
+        has_index = os.path.exists(os.path.join(s["data_dir"], "index", "geo_cells.bin"))
+        print(f"{name}: {s['data_dir']}")
+        print(f"  index: {'yes' if has_index else 'no'}; built {m.get('built_at', 'never by the pipeline')}"
+              f"; sources checked {m.get('checked_at', '-')}")
+        print(f"  max_age {s['max_age']}, check_sources {s['check_sources']}, stages {s['stages']}")
+        current = m.get("fingerprint") == fingerprint(s)
+        print(f"  config {'unchanged' if current else 'CHANGED since the last build'}; "
+              f"{len(s['regions'])} regions")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name, fn in (("prepare", cmd_prepare), ("status", cmd_status)):
+        p = sub.add_parser(name)
+        p.add_argument("--config", default=os.environ.get("PIPELINE_CONFIG", "pipeline.toml"))
+        p.set_defaults(fn=fn)
+        if name == "prepare":
+            p.add_argument("--server", action="append", help="only this server (repeatable)")
+            p.add_argument("--force", action="store_true", help="rebuild even if current")
+            p.add_argument("--strict", action="store_true",
+                           help="fail when a rebuild fails, even if the old index is still there")
+            p.add_argument("--rebuilt-exit-code", type=int, default=0,
+                           help="exit with this code when anything was rebuilt (for scheduled jobs)")
+    args = ap.parse_args()
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()

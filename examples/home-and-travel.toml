@@ -1,0 +1,15 @@
+# Two servers: "home" keeps the areas you are usually in; "travel" is rebuilt for trips,
+# from a list you edit. A geocoding client such as Simple Location asks them in order.
+
+[servers.home]
+data_dir = "/data/home"
+regions = [
+    "https://download.geofabrik.de/north-america/us-northeast-latest.osm.pbf",
+    "https://download.geofabrik.de/north-america/us/florida-latest.osm.pbf",
+]
+max_age = "30d"
+
+[servers.travel]
+data_dir = "/data/travel"
+regions_file = "regions.txt"   # rebuilt when this list changes
+max_age = "off"                # otherwise only on demand

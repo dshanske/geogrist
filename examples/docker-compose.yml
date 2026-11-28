@@ -1,0 +1,28 @@
+# The pipeline prepares the data folder (a cached index starts in seconds), then the
+# geocoder serves it. Run `docker compose up -d`.
+#
+# Scheduled refresh (cron or a systemd timer), restarting the server only if it was rebuilt:
+#   docker compose run --rm pipeline prepare --rebuilt-exit-code 3; \
+#     [ $? -eq 3 ] && docker compose restart geocoder
+# Force a rebuild: touch ./data/geocoder/rebuild, or run prepare --force.
+
+services:
+  pipeline:
+    build: ..                      # or an image you built: traccar-geocoder-pipeline
+    command: ["prepare", "--config", "/config/pipeline.toml"]
+    volumes:
+      - ./pipeline.toml:/config/pipeline.toml:ro
+      - ./work:/work               # downloads and converted sources, reused
+      - ./data:/data               # one folder per server
+
+  geocoder:
+    image: traccar/traccar-geocoder:1.1.3   # same version as the pipeline's builder
+    command: ["serve"]                      # the pipeline builds; the server only serves
+    restart: unless-stopped
+    depends_on:
+      pipeline:
+        condition: service_completed_successfully
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data/geocoder:/data
