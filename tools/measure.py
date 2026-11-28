@@ -15,7 +15,7 @@ For each .osm.pbf it:
      census-designated places and governing towns/townships, how many have a same-name
      OSM boundary, and the street segments with address ranges; with --nad, counts
      National Address Database points (needs work/nad/TXT.zip, converted once to
-     work/nad/nad.parquet). TIGER files are downloaded as needed into work/tiger/.
+     work/nad/nad.parquet; the zip is then deleted unless PIPELINE_KEEP_DOWNLOADS=1). TIGER files are downloaded as needed into work/tiger/.
 
 Usage:
   .venv/bin/python tools/measure.py [--overture] [--json out.json] FILE.osm.pbf...
@@ -376,6 +376,9 @@ TIGER_YEAR = 2026
 TIGER_BASE = f"https://www2.census.gov/geo/tiger/TIGER{TIGER_YEAR}"
 NAD_URL = "https://data.transportation.gov/download/fc2s-wawr/application%2Fx-zip-compressed"
 NAD_PARQUET = os.path.join(WORK, "nad", "nad.parquet")
+# Keep source archives (the 8.5 GB NAD zip) after converting them; by default they are
+# deleted, and a new release is downloaded again.
+KEEP_DOWNLOADS = os.environ.get("PIPELINE_KEEP_DOWNLOADS", "").lower() in ("1", "true", "yes")
 
 
 def fetch(url, dest):
@@ -505,6 +508,9 @@ def prepare_nad():
     """)
     os.replace(NAD_PARQUET + ".part", NAD_PARQUET)
     os.remove(txt)
+    if not KEEP_DOWNLOADS:
+        log(f"  removing {zip_path} (set PIPELINE_KEEP_DOWNLOADS=1 to keep it)")
+        os.remove(zip_path)
     return NAD_PARQUET
 
 

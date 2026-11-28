@@ -19,7 +19,7 @@ docker build -t traccar-geocoder-pipeline .
 docker run --rm traccar-geocoder-pipeline help
 ```
 
-The image holds the tools and their DuckDB extensions; data stays on the host. Mount a working folder at `/work` (downloads, filtered extracts and converted sources are kept there and reused, so give it room: the NAD alone needs about 60 GB while it is converted) and the extracts wherever you like:
+The image holds the tools and their DuckDB extensions; data stays on the host. Mount a working folder at `/work` (downloads, filtered extracts and converted sources are kept there and reused, so give it room: converting the NAD needs about 52 GB at its peak and leaves 1.7 GB) and the extracts wherever you like:
 
 ```sh
 docker run --rm -v "$PWD/work:/work" -v /srv/geocoder/pbf:/pbf:ro -v "$PWD/regions.txt:/regions.txt:ro" \
@@ -47,6 +47,7 @@ DuckDB downloads its `httpfs` and `spatial` extensions on first use.
 | `PIPELINE_WORK` | `work/` beside `tools/` (`/work` in Docker) | working files |
 | `PIPELINE_URL_SOURCES` | none | colon-separated files to search for Geofabrik URLs, as well as `--urls` |
 | `PIPELINE_DUCKDB_MEMORY` | `6GB` | DuckDB memory limit; larger jobs spill to `work/duckdb-tmp` |
+| `PIPELINE_KEEP_DOWNLOADS` | off | `1` keeps source archives after conversion (the NAD zip, 8.5 GB); otherwise they are deleted and a new release is downloaded again |
 
 ## Measuring extracts
 
@@ -58,7 +59,7 @@ For each extract, it reports how much `osmium tags-filter` shrinks it, which bou
 
 - `--overture`: Overture addresses (with source and license) and division areas;
 - `--tiger` (US only): incorporated places, census-designated places and governing towns/townships, and how many have a same-name OSM boundary; street segments with address ranges;
-- `--nad` (US only): National Address Database points by state, placement and source. Download the text release to `work/nad/TXT.zip` first (about 8.5 GB, from https://data.transportation.gov/d/fc2s-wawr); it is converted once to `work/nad/nad.parquet`.
+- `--nad` (US only): National Address Database points by state, placement and source. Download the text release to `work/nad/TXT.zip` first (about 8.5 GB, from https://data.transportation.gov/d/fc2s-wawr); it is converted once to `work/nad/nad.parquet` (about 1.7 GB), and the zip is deleted unless `PIPELINE_KEEP_DOWNLOADS` is set.
 
 `--urls` names any text file containing the extracts' Geofabrik URLs (a regions list, a compose file); they locate each extract's `.poly`. Working files go to `work/` (or `PIPELINE_WORK`) and are reused.
 
