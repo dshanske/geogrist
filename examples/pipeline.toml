@@ -4,6 +4,7 @@
 [defaults]
 max_age = "30d"          # rebuild monthly...
 check_sources = true     # ...but only if an extract changed
+stages = ["filter", "boundaries"]
 
 [servers.geocoder]
 data_dir = "/data/geocoder"

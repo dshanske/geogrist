@@ -22,7 +22,12 @@ Server settings (default):
   max_age         rebuild after this long: "30d", "12h", or "off" (30d).
   check_sources   after max_age, rebuild only if a source changed (true).
   stages          enhancements, in order (["filter"]). "filter" keeps only what the indexer
-                  reads; later stages add boundaries and addresses.
+                  reads; "boundaries" adds cut-off country and state boundaries and US
+                  census-designated places in a separate file (see boundaries.py).
+  boundary_levels admin levels the boundaries stage completes ([2, 4]).
+  census_places   add US census-designated places (true).
+  disputed        "skip" (default): don't complete countries with a border Overture marks
+                  disputed, or their states; "include" completes them too.
   street_level, admin_level, all_roads
                   passed to build-index, as the image's STREET_LEVEL, ADMIN_LEVEL and
                   INDEX_ALL_ROADS do. Give the server the same levels.
@@ -57,12 +62,13 @@ import tomllib
 
 from common import WORK, filter_extract, log
 
-PIPELINE_VERSION = "0.1.0"  # bump when output changes, so indexes get rebuilt
+PIPELINE_VERSION = "0.2.0"  # bump when output changes, so indexes get rebuilt
 MANIFEST = "pipeline.json"
 DEFAULTS = {"max_age": "30d", "check_sources": True, "stages": ["filter"]}
 KNOWN = {"data_dir", "regions", "regions_file", "max_age", "check_sources", "stages",
-         "street_level", "admin_level", "all_roads"}
-STAGES = {"filter"}
+         "street_level", "admin_level", "all_roads",
+         "boundary_levels", "census_places", "disputed"}
+STAGES = {"filter", "boundaries"}
 
 
 # --- Config ------------------------------------------------------------------------
@@ -133,7 +139,8 @@ def builder_version():
 
 def fingerprint(s):
     """What the index depends on, apart from source data."""
-    wanted = {k: s.get(k) for k in ("regions", "stages", "street_level", "admin_level", "all_roads")}
+    wanted = {k: s.get(k) for k in ("regions", "stages", "street_level", "admin_level", "all_roads",
+                                    "boundary_levels", "census_places", "disputed")}
     wanted["pipeline"] = PIPELINE_VERSION
     wanted["builder"] = builder_version() or "geocoder-image"
     return hashlib.sha256(json.dumps(wanted, sort_keys=True).encode()).hexdigest()[:16]
@@ -265,6 +272,15 @@ def build(s):
         for stage in s["stages"]:
             if stage == "filter":
                 path = filter_extract(path)
+            elif stage == "boundaries":
+                from boundaries import make_boundaries
+                extra = make_boundaries(path, url, {
+                    "boundary_levels": s.get("boundary_levels", [2, 4]),
+                    "census_places": s.get("census_places", True),
+                    "disputed": s.get("disputed", "skip"),
+                })
+                if extra:
+                    outputs.append(extra)
         outputs.append(path)
 
     # pbf/ holds exactly what the index is built from (the geocoder image builds from it

@@ -6,7 +6,7 @@ Prepares data for [traccar-geocoder](https://github.com/traccar/traccar-geocoder
 - addresses from the US National Address Database and Overture, deduplicated against OSM;
 - extracts filtered down to what the indexer reads.
 
-Work in progress: it prepares and indexes servers with caching (enhancement stages so far: filtering), and has tools to measure extracts and score indexes.
+Work in progress: it prepares and indexes servers with caching (enhancement stages so far: filtering and boundaries), and has tools to measure extracts and score indexes.
 
 Licensed under the Apache License 2.0, like traccar-geocoder.
 
@@ -74,7 +74,10 @@ Several servers work too. `examples/home-and-travel.toml` has a "home" server fo
 | `regions` / `regions_file` | required | `.osm.pbf` URLs, or a file listing them one per line |
 | `max_age` | `30d` | rebuild after this long (`12h`, `30d`, ...), or `off` |
 | `check_sources` | `true` | after `max_age`, rebuild only if an extract changed on its server |
-| `stages` | `["filter"]` | enhancements, in order; `filter` keeps only what the indexer reads |
+| `stages` | `["filter"]` | enhancements, in order: `filter` keeps only what the indexer reads; `boundaries` completes boundaries (below) |
+| `boundary_levels` | `[2, 4]` | admin levels the boundaries stage completes |
+| `census_places` | `true` | add US census-designated places |
+| `disputed` | `"skip"` | `"include"` also completes countries with a border Overture marks disputed |
 | `street_level`, `admin_level`, `all_roads` | | passed to build-index; give the server the same levels |
 
 A server is rebuilt when:
@@ -101,6 +104,18 @@ services:
 ```
 
 For scheduled refreshes, `prepare --rebuilt-exit-code 3` exits with 3 when it rebuilt something, so a cron job can restart only then. `status` shows what each index was built from, and whether the config changed since. The pipeline image includes traccar-geocoder's `build-index` (`--build-arg GEOCODER_VERSION=...`, matching the server image). Without Docker or `build-index`, `prepare` writes `pbf/` and removes the index, and the geocoder image builds it on start.
+
+## The boundaries stage
+
+A sub-country extract (a US state, Berlin, Greater London) cuts its country's boundary, and often its state's, at the extract edge, so the indexer can't assemble them. Answers then lack a country and state. The indexer also uses the default admin-level table instead of the country's, and it skips its fallback to the nearest town, which only runs inside a country. The `boundaries` stage writes `boundaries-<extract>.osm.pbf` beside each extract. The indexer pools boundaries from all its input files, so the extract stays untouched and deleting the file undoes the stage. It adds:
+
+- **Cut-off country and state boundaries** the extract already has: the geometry of the Overture Maps land area with the same code (`ISO3166-1:alpha2`, `ISO3166-2`), with the OSM relation's own name and codes. It never adds a boundary the extract doesn't have. Each added area is trimmed 30 m clear of boundaries OSM has at that level, so border slivers can't answer the wrong country, and it is skipped when it holds under 1% of the extract's places.
+- **Cities for city-states:** a state-level boundary tagged `linked_place=city`, or whose label or admin centre is a city of the same name (Berlin, Hamburg, Vienna, Washington DC), is added again as a city. Otherwise its points get no city, or the nearest town across the state line.
+- **US census-designated places** (unincorporated communities, from Census TIGER/Line) that the extract has no boundary for, as `boundary=place` areas, trimmed clear of OSM city and town boundaries.
+
+**Disputed borders.** Countries with a border Overture marks disputed, and their states, are not completed unless `disputed = "include"`. Points there keep the extract's own answer, possibly no country, rather than one side's border. Boundaries OSM already has are never replaced.
+
+Scored on 12,000 test points in eight extracts against the same data without the stage: country 0% → 99–100% in the five sub-country extracts, state in southern California 0% → 99% and Greater London 0% → 100%, city in Florida 80% → 94%. About 0.5% of points newly answer a wrong city, from the indexer's town fallback once a country is present.
 
 ## Measuring extracts
 

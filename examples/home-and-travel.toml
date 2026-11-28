@@ -1,6 +1,9 @@
 # Two servers: "home" keeps the areas you are usually in; "travel" is rebuilt for trips,
 # from a list you edit. A geocoding client such as Simple Location asks them in order.
 
+[defaults]
+stages = ["filter", "boundaries"]
+
 [servers.home]
 data_dir = "/data/home"
 regions = [
