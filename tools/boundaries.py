@@ -27,6 +27,12 @@ undoes the stage. It adds:
    have no boundary in the extract, as boundary=place areas, so their points get a city.
    Trimmed so they never overlap a city or town boundary OSM has.
 
+4. US postcodes: Census ZIP Code Tabulation Areas (ZCTAs) as boundary=postal_code areas,
+   when postal_codes = true (the default). The server answers a matched address
+   point's addr:postcode, and otherwise the postcode area the point is in; without
+   these, US answers have a postcode only next to an address that carries one. A ZCTA
+   agrees with the ZIP code of the addresses inside it about 98% of the time.
+
 Synthetic objects use positive IDs from 10^15: the indexer ignores node locations with
 negative IDs, and each input file is indexed separately, so IDs only need to be unique
 within this file.
@@ -176,6 +182,33 @@ def census_places(wkt):
     return out
 
 
+ZCTA_SIMPLIFY = 0.0001       # degrees (~10 m): postcode borders run between houses
+
+
+def us_postcodes(wkt):
+    """[(code, geometry)] of US ZCTAs intersecting the polygon. The national shapefile is
+    converted once to Parquet (with bounding boxes), which is much faster to query."""
+    from common import TIGER_BASE, TIGER_YEAR, fetch
+    name = f"tl_{TIGER_YEAR}_us_zcta520"
+    parquet = os.path.join(WORK, "tiger", "zcta520", name + ".parquet")
+    c = duck()
+    if not os.path.exists(parquet):
+        path = fetch(f"{TIGER_BASE}/ZCTA520/{name}.zip", os.path.join(WORK, "tiger", "zcta520", name + ".zip"))
+        c.execute(f"""
+            COPY (SELECT ZCTA5CE20 AS code, ST_XMin(geom) AS xmin, ST_YMin(geom) AS ymin,
+                         ST_XMax(geom) AS xmax, ST_YMax(geom) AS ymax, ST_AsWKB(geom) AS wkb
+                  FROM ST_Read('/vsizip/{path}')) TO '{parquet}.part' (FORMAT parquet)
+        """)
+        os.replace(parquet + ".part", parquet)
+    x0, y0, x1, y1 = shapely.from_wkt(wkt).bounds
+    rows = c.execute(f"""
+        SELECT code, wkb FROM read_parquet('{parquet}')
+        WHERE xmax >= {x0} AND xmin <= {x1} AND ymax >= {y0} AND ymin <= {y1}
+          AND ST_Intersects(ST_GeomFromWKB(wkb), ST_GeomFromText('{wkt}'))
+    """).fetchall()
+    return [(code, shapely.from_wkb(bytes(g))) for code, g in rows]
+
+
 # --- Building the additions ----------------------------------------------------------
 
 def clean(geom):
@@ -278,6 +311,17 @@ def additions(osm, poly, release, settings):
                 added += 1
             notes.append(f"census-designated places: added {added}; already in the extract by name "
                          f"{skipped_named}; mostly inside OSM city boundaries {skipped_covered}")
+
+    if settings.get("postal_codes", True) and us_counties(poly.wkt):
+        added = 0
+        for code, geom in us_postcodes(poly.wkt):
+            geom = shapely.make_valid(geom).simplify(ZCTA_SIMPLIFY)
+            parts = [p for p in getattr(geom, "geoms", [geom]) if p.geom_type == "Polygon" and p.area > 1e-8]
+            if parts:
+                out.append(({"boundary": "postal_code", "postal_code": code,
+                             "source": "US Census TIGER/Line, ZIP Code Tabulation Area"}, shapely.MultiPolygon(parts)))
+                added += 1
+        notes.append(f"US postcodes (ZCTAs): added {added}")
     return out, notes
 
 
@@ -340,9 +384,11 @@ def main():
     ap.add_argument("--out")
     ap.add_argument("--disputed", choices=["skip", "include"], default="skip")
     ap.add_argument("--no-census-places", action="store_true")
+    ap.add_argument("--no-postal-codes", action="store_true")
     args = ap.parse_args()
     make_boundaries(args.extract, args.url, {"disputed": args.disputed,
-                                             "census_places": not args.no_census_places}, args.out)
+                                             "census_places": not args.no_census_places,
+                                             "postal_codes": not args.no_postal_codes}, args.out)
 
 
 if __name__ == "__main__":

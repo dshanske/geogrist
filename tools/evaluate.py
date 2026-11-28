@@ -44,6 +44,7 @@ from concurrent.futures import ThreadPoolExecutor
 from common import norm_place
 
 FIELDS = ["country_code", "state", "county", "city", "road", "house_number"]
+EXTRA = ["postcode"]  # recorded and reported as answered or not; test points carry no truth
 VERDICTS = ["correct", "other", "postal", "disputed", "wrong", "missing", "no_truth"]
 
 # Names of administrative units that wrap a place's name: "Galway Municipal District",
@@ -221,12 +222,13 @@ def cmd_run(args):
         verdicts = {f: ("error" if "_error" in a else score_field(f, a.get(f), p, a)) for f in FIELDS}
         results["points"][f"{p['set']}/{p['id']}"] = {
             "set": p["set"], "source": p["source"], "lat": p["lat"], "lon": p["lon"],
-            "answer": {f: a.get(f) for f in FIELDS}, "verdicts": verdicts,
+            "answer": {f: a.get(f) for f in FIELDS + EXTRA}, "verdicts": verdicts,
             "expected": {**{f: p["truth"].get(f) for f in ("country_code", "state", "county", "city")},
                          "road": p["address"]["street"], "house_number": p["address"]["number"]},
         }
         for f, v in verdicts.items():
             summary[p["set"]][p["source"]][f"{f}:{v}"] += 1
+        summary[p["set"]][p["source"]]["postcode:answered" if a.get("postcode") else "postcode:none"] += 1
     for c, a in zip(cases, answers[len(points):]):
         v = "error" if "_error" in a else score_case(c, a)
         results["cases"][c["id"]] = {**c, "answer": a.get(c["field"]), "verdict": v}
@@ -258,6 +260,8 @@ def print_summary(summary):
                 checked = sum(row[:6])
                 pct = f"{100 * row[0] / checked:5.1f}% correct" if checked else ""
                 print(f"  {f:14}" + "".join(f"{x:>10}" for x in row) + f"   {pct}")
+            if c["postcode:answered"] or c["postcode:none"]:
+                print(f"  {'postcode':14}{100 * c['postcode:answered'] / n:9.1f}% answered")
 
 
 def cmd_compare(args):

@@ -28,10 +28,13 @@ Server settings (default):
                   addresses from other sources not already in the extract (addresses.py).
   boundary_levels admin levels the boundaries stage completes ([2, 4]).
   census_places   add US census-designated places (true).
+  postal_codes    add US ZIP code areas (Census ZCTAs) as postcode boundaries (true).
   disputed        "skip" (default): don't complete countries with a border Overture marks
                   disputed, or their states; "include" completes them too.
   address_sources sources in priority order (["nad", "overture"]); nad is used only for
-                  US extracts and downloads the NAD once (8.5 GB) into work/nad/.
+                  US extracts and downloads the NAD once (8.5 GB) into work/nad/; "tiger"
+                  (US, give it last) adds TIGER address ranges as interpolation where no
+                  source has addresses (interpolation.py).
   address_exclude_licenses
                   drop source records with these licenses ([]), e.g.
                   ["LicenseRef-Proprietary"].
@@ -72,12 +75,12 @@ import tomllib
 
 from common import WORK, filter_extract, log
 
-PIPELINE_VERSION = "0.3.0"  # bump when output changes, so indexes get rebuilt
+PIPELINE_VERSION = "0.4.0"  # bump when output changes, so indexes get rebuilt
 MANIFEST = "pipeline.json"
 DEFAULTS = {"max_age": "30d", "check_sources": True, "stages": ["filter"]}
 KNOWN = {"data_dir", "regions", "regions_file", "max_age", "check_sources", "stages",
          "street_level", "admin_level", "all_roads",
-         "boundary_levels", "census_places", "disputed",
+         "boundary_levels", "census_places", "postal_codes", "disputed",
          "address_sources", "address_exclude_licenses", "addr_place", "address_city"}
 STAGES = {"filter", "boundaries", "addresses"}
 
@@ -151,7 +154,7 @@ def builder_version():
 def fingerprint(s):
     """What the index depends on, apart from source data."""
     wanted = {k: s.get(k) for k in ("regions", "stages", "street_level", "admin_level", "all_roads",
-                                    "boundary_levels", "census_places", "disputed",
+                                    "boundary_levels", "census_places", "postal_codes", "disputed",
                                     "address_sources", "address_exclude_licenses", "addr_place",
                                     "address_city")}
     wanted["pipeline"] = PIPELINE_VERSION
@@ -290,6 +293,7 @@ def build(s):
                 extra = make_boundaries(path, url, {
                     "boundary_levels": s.get("boundary_levels", [2, 4]),
                     "census_places": s.get("census_places", True),
+                    "postal_codes": s.get("postal_codes", True),
                     "disputed": s.get("disputed", "skip"),
                 })
                 if extra:

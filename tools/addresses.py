@@ -10,7 +10,10 @@ points from every input file). It adds:
 2. Addresses from other sources, in the order given (address_sources), inside the
    extract's polygon:
      nad       US National Address Database (work/nad/nad.parquet, see common.prepare_nad);
-     overture  Overture Maps addresses (cached per release in work/cache/).
+     overture  Overture Maps addresses (cached per release in work/cache/);
+     tiger     US Census TIGER/Line address ranges, as addr:interpolation ways, only for
+               street segments with no accepted address on the same street nearby
+               (see interpolation.py). Give it last.
    An address is added only if no address already accepted (OSM first, then earlier
    sources) has the same house number and street within about 50 m, and only once per
    source. Its street takes the spelling of a nearby OSM street with the same normalized
@@ -46,14 +49,34 @@ CACHE_VERSION = 1
 # Values sources put in the city field that are not a place.
 JUNK_CITY = r"^(unincorporated|not stated|unknown|none|n/?a|null|-+)$"
 
-# Street words compared in one form, so "N MAIN ST" matches "North Main Street".
+# Street words compared in one form, so "N MAIN ST" matches "North Main Street": USPS
+# suffix abbreviations (Publication 28, as TIGER and the NAD write them), directions,
+# ordinals and a few common words.
 STREET_WORDS = {
-    "street": "st", "avenue": "ave", "av": "ave", "road": "rd", "drive": "dr", "boulevard": "blvd",
-    "lane": "ln", "court": "ct", "place": "pl", "highway": "hwy", "parkway": "pkwy", "terrace": "ter",
-    "circle": "cir", "square": "sq", "trail": "trl", "turnpike": "tpke", "expressway": "expy",
-    "freeway": "fwy", "mount": "mt", "saint": "st", "fort": "ft", "north": "n", "south": "s",
-    "east": "e", "west": "w", "northeast": "ne", "northwest": "nw", "southeast": "se",
-    "southwest": "sw", "straße": "str", "strasse": "str",
+    "alley": "aly", "annex": "anx", "arcade": "arc", "avenue": "ave", "av": "ave", "bayou": "byu",
+    "beach": "bch", "bend": "bnd", "bluff": "blf", "boulevard": "blvd", "branch": "br", "bridge": "brg",
+    "brook": "brk", "bypass": "byp", "canyon": "cyn", "causeway": "cswy", "center": "ctr", "centre": "ctr",
+    "circle": "cir", "cliff": "clf", "common": "cmn", "corner": "cor", "court": "ct", "cove": "cv",
+    "creek": "crk", "crescent": "cres", "crest": "crst", "crossing": "xing", "drive": "dr",
+    "estates": "ests", "expressway": "expy", "extension": "ext", "falls": "fls", "ferry": "fry",
+    "field": "fld", "fields": "flds", "ford": "frd", "forest": "frst", "fork": "frk", "freeway": "fwy",
+    "garden": "gdn", "gardens": "gdns", "gateway": "gtwy", "glen": "gln", "green": "grn", "grove": "grv",
+    "harbor": "hbr", "haven": "hvn", "heights": "hts", "highway": "hwy", "hill": "hl", "hills": "hls",
+    "hollow": "holw", "island": "is", "junction": "jct", "knoll": "knl", "lake": "lk", "lakes": "lks",
+    "landing": "lndg", "lane": "ln", "lodge": "ldg", "manor": "mnr", "meadow": "mdw", "meadows": "mdws",
+    "mill": "ml", "mills": "mls", "mountain": "mtn", "orchard": "orch", "oval": "ovl", "parkway": "pkwy",
+    "pkwy": "pkwy", "place": "pl", "plaza": "plz", "point": "pt", "pointe": "pt", "port": "prt",
+    "ridge": "rdg", "river": "riv", "road": "rd", "route": "rte", "shore": "shr", "shores": "shrs",
+    "spring": "spg", "springs": "spgs", "square": "sq", "station": "sta", "street": "st", "summit": "smt",
+    "terrace": "ter", "trace": "trce", "trail": "trl", "turnpike": "tpke", "valley": "vly", "view": "vw",
+    "village": "vlg", "vista": "vis", "mount": "mt", "saint": "st", "fort": "ft",
+    "north": "n", "south": "s", "east": "e", "west": "w", "northeast": "ne", "northwest": "nw",
+    "southeast": "se", "southwest": "sw", "straße": "str", "strasse": "str",
+    "first": "1st", "second": "2nd", "third": "3rd", "fourth": "4th", "fifth": "5th", "sixth": "6th",
+    "seventh": "7th", "eighth": "8th", "ninth": "9th", "tenth": "10th", "eleventh": "11th",
+    "twelfth": "12th", "thirteenth": "13th", "fourteenth": "14th", "fifteenth": "15th",
+    "sixteenth": "16th", "seventeenth": "17th", "eighteenth": "18th", "nineteenth": "19th",
+    "twentieth": "20th",
 }
 
 
@@ -61,8 +84,8 @@ def sql_macros(c):
     pairs = ", ".join(f"'{k}': '{v}'" for k, v in STREET_WORDS.items())
     c.execute(f"""
         CREATE OR REPLACE MACRO norm_street(s) AS array_to_string(list_transform(
-            list_filter(string_split(regexp_replace(lower(strip_accents(coalesce(s, ''))),
-                        '[[:punct:][:space:]]+', ' ', 'g'), ' '), lambda w: w <> ''),
+            list_filter(string_split(regexp_replace(regexp_replace(lower(strip_accents(coalesce(s, ''))),
+                        '[''’]', '', 'g'), '[[:punct:][:space:]]+', ' ', 'g'), ' '), lambda w: w <> ''),
             lambda w: coalesce(MAP {{{pairs}}}[w], w)), ' ')
     """)
     c.execute("""CREATE OR REPLACE MACRO norm_number(s) AS
@@ -168,7 +191,7 @@ def source_query(source, name, wkt, bounds, release):
               AND number IS NOT NULL AND street IS NOT NULL
               AND ST_Intersects(ST_Point(lon, lat), ST_GeomFromText('{wkt}'))
         """
-    raise SystemExit(f"unknown address source {source!r}; known: nad, overture")
+    raise SystemExit(f"unknown address source {source!r}; known: nad, overture, tiger")
 
 
 def holdout_ids(paths):
@@ -240,6 +263,8 @@ def make_addresses(extract, url, settings, out=None):
         log(f"      addr:place without a street: {counts['addr:place']:,} written with the place as street")
 
     sources = settings.get("address_sources", [])
+    use_tiger = "tiger" in sources and bool(us_counties(wkt))
+    sources = [s for s in sources if s != "tiger"]
     if "nad" in sources and not (us_counties(wkt) and (os.path.exists(NAD_PARQUET) or settings.get("nad_download"))):
         sources = [s for s in sources if s != "nad"]
     release = overture_release() if "overture" in sources else None
@@ -303,8 +328,18 @@ def make_addresses(extract, url, settings, out=None):
         log(f"      {source}: {total:,} in the polygon, {new:,} new ({total - new:,} already there)"
             f" in {time.time() - t:.0f}s")
 
+    interp = []
+    if use_tiger:
+        from interpolation import interpolation_rows, load_segments
+        t = time.time()
+        total = load_segments(c, wkt)
+        left = c.execute("SELECT count(*) FROM tiger_seg").fetchone()[0]
+        log(f"      tiger: {total:,} address-range segments, {left:,} with no address nearby ({time.time() - t:.0f}s)")
+        interp = interpolation_rows(c)
+        counts["tiger"] = len(interp)
+
     n = c.execute("SELECT count(*) FROM added").fetchone()[0]
-    if not n:
+    if not n and not interp:
         if os.path.exists(out):
             os.remove(out)
         log(f"      nothing to add ({time.time() - t0:.0f}s)")
@@ -327,9 +362,22 @@ def make_addresses(extract, url, settings, out=None):
                     tags["addr:postcode"] = postcode
                 writer.add_node(osmium.osm.mutable.Node(id=nid, location=osmium.osm.Location(lon, lat), tags=tags))
                 nid += 1
+        # Interpolation: the end nodes first (address points carrying the end numbers), then the ways.
+        first = nid
+        for street, _, postcode, lon0, lat0, n0, lon1, lat1, n1 in interp:
+            for lon, lat, num in ((lon0, lat0, n0), (lon1, lat1, n1)):
+                tags = {"addr:housenumber": str(num), "addr:street": tidy_street(street)}
+                if postcode:
+                    tags["addr:postcode"] = postcode
+                writer.add_node(osmium.osm.mutable.Node(id=nid, location=osmium.osm.Location(lon, lat), tags=tags))
+                nid += 1
+        for i, (street, kind, _, *_rest) in enumerate(interp):
+            writer.add_way(osmium.osm.mutable.Way(
+                id=ID_BASE + i, nodes=[first + 2 * i, first + 2 * i + 1],
+                tags={"addr:interpolation": kind, "addr:street": tidy_street(street)}))
     finally:
         writer.close()
-    log(f"      wrote {n:,} addresses to {os.path.basename(out)} in {time.time() - t0:.0f}s: "
+    log(f"      wrote {n:,} addresses and {len(interp):,} interpolation ways to {os.path.basename(out)} in {time.time() - t0:.0f}s: "
         + ", ".join(f"{k} {v:,}" for k, v in counts.items()))
     return out
 
@@ -338,7 +386,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("extract")
     ap.add_argument("--url", required=True, help="the extract's Geofabrik URL (for its polygon)")
-    ap.add_argument("--sources", default="nad,overture", help="comma-separated, in priority order")
+    ap.add_argument("--sources", default="nad,overture", help="comma-separated, in priority order (nad, overture, tiger)")
     ap.add_argument("--exclude-license", action="append", default=[])
     ap.add_argument("--no-addr-place", action="store_true")
     ap.add_argument("--address-city", choices=["none", "source"], default="none")
