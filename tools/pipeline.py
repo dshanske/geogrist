@@ -41,6 +41,9 @@ Server settings (default):
   addr_place      write addr:place-only addresses with the place as street (true).
   address_city    "none" (default): imported addresses carry no addr:city, so the city
                   comes from boundaries; "source": the source's postal city.
+  venues          also write a venue database for Thereabouts to <data_dir>/venues/
+                  venues.sqlite (false); venue_* settings choose its sources and contents
+                  (see venues.py).
   street_level, admin_level, all_roads
                   passed to build-index, as the image's STREET_LEVEL, ADMIN_LEVEL and
                   INDEX_ALL_ROADS do. Give the server the same levels.
@@ -75,13 +78,17 @@ import tomllib
 
 from common import WORK, filter_extract, log
 
-PIPELINE_VERSION = "0.4.0"  # bump when output changes, so indexes get rebuilt
+PIPELINE_VERSION = "0.5.0"  # bump when output changes, so indexes get rebuilt
 MANIFEST = "pipeline.json"
 DEFAULTS = {"max_age": "30d", "check_sources": True, "stages": ["filter"]}
 KNOWN = {"data_dir", "regions", "regions_file", "max_age", "check_sources", "stages",
          "street_level", "admin_level", "all_roads",
          "boundary_levels", "census_places", "postal_codes", "disputed",
-         "address_sources", "address_exclude_licenses", "addr_place", "address_city"}
+         "address_sources", "address_exclude_licenses", "addr_place", "address_city",
+         "venues", "venue_sources", "venue_outlines", "venue_hours", "venue_extra_kinds", "venue_ranking",
+         "venue_details", "venue_min_confidence", "venue_overture_categories",
+         "venue_overture_require_contact", "venue_languages"}
+VENUE_KEYS = sorted(k for k in KNOWN if k == "venues" or k.startswith("venue_"))
 STAGES = {"filter", "boundaries", "addresses"}
 
 
@@ -156,7 +163,7 @@ def fingerprint(s):
     wanted = {k: s.get(k) for k in ("regions", "stages", "street_level", "admin_level", "all_roads",
                                     "boundary_levels", "census_places", "postal_codes", "disputed",
                                     "address_sources", "address_exclude_licenses", "addr_place",
-                                    "address_city")}
+                                    "address_city", *VENUE_KEYS)}
     wanted["pipeline"] = PIPELINE_VERSION
     wanted["builder"] = builder_version() or "geocoder-image"
     return hashlib.sha256(json.dumps(wanted, sort_keys=True).encode()).hexdigest()[:16]
@@ -280,10 +287,11 @@ def build(s):
     pbf_dir = os.path.join(data_dir, "pbf")
     os.makedirs(pbf_dir, exist_ok=True)
 
-    sources, outputs = {}, []
+    sources, outputs, raws = {}, [], []
     for url in s["regions"]:
         raw, info = download(url)
         sources[url] = info
+        raws.append((raw, url))
         path = raw
         for stage in s["stages"]:
             if stage == "filter":
@@ -351,15 +359,37 @@ def build(s):
         log("  no build-index here: removing the index so the geocoder image builds it on start")
         shutil.rmtree(index, ignore_errors=True)
 
+    venues_note = build_venues(s, raws)
+
     stamp = now_iso()
     write_manifest(data_dir, {
         "fingerprint": fingerprint(s), "built_at": stamp, "checked_at": stamp,
         "pipeline": PIPELINE_VERSION, "builder": builder_version(),
         "regions": s["regions"], "stages": s["stages"], "sources": sources,
+        **({"venues": venues_note} if venues_note else {}),
     })
     flag = os.path.join(data_dir, "rebuild")
     if os.path.exists(flag):
         os.remove(flag)
+
+
+def build_venues(s, raws):
+    """The venue database for Thereabouts, <data_dir>/venues/venues.sqlite, when venues = true.
+    Written as venues.sqlite.new and renamed, so a server reading it switches over cleanly.
+    A failure keeps the previous database and is noted in the manifest."""
+    out = os.path.join(s["data_dir"], "venues", "venues.sqlite")
+    if not s.get("venues"):
+        if os.path.exists(out):
+            log("  venues are off: removing venues/venues.sqlite")
+            os.remove(out)
+        return None
+    from venues import make_venues
+    try:
+        n = make_venues(raws, out, {k: v for k, v in s.items() if k.startswith("venue_")}, PIPELINE_VERSION)
+        return f"{n} venues"
+    except Exception as e:  # the index is built; keep the old venue database
+        log(f"  venues FAILED ({e}); keeping the previous venue database")
+        return f"failed: {e}"
 
 
 def cmd_prepare(args):

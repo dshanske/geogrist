@@ -83,6 +83,7 @@ Several servers work too. `examples/home-and-travel.toml` has a "home" server fo
 | `address_exclude_licenses` | `[]` | drop source records with these licenses, e.g. `["LicenseRef-Proprietary"]` |
 | `addr_place` | `true` | index OSM addresses that have `addr:place` but no street |
 | `address_city` | `"none"` | `"source"` gives imported addresses the source's postal city |
+| `venues` | `false` | also write a venue database for [Thereabouts](https://github.com/dshanske/thereabouts) (below) |
 | `street_level`, `admin_level`, `all_roads` | | passed to build-index; give the server the same levels |
 
 A server is rebuilt when:
@@ -138,6 +139,28 @@ The NAD is downloaded once (8.5 GB), converted to `work/nad/nad.parquet` (1.7 GB
 
 Scored on 12,000 test points against the same data with boundaries only, with each test point's own record held out of the merge: house numbers found at the exact address went from 3% to 96% for NAD points in Florida, 12% to 94% in southern California and 63% to 91% in the US Northeast, and roads improved similarly. Points from OSM were unchanged. Where Overture is the only source the holdout understates the gain, since the withheld record is often the only copy.
 
+## Venue databases
+
+With `venues = true`, `prepare` also writes `venues/venues.sqlite` in the server's data folder: the named places of all its extracts, for the [Thereabouts](https://github.com/dshanske/thereabouts) venue server, in its [schema](https://github.com/dshanske/thereabouts/blob/main/docs/schema.md). It doesn't change the geocoder's index. The file is written under a temporary name and renamed, and Thereabouts switches to the new one without a restart. If building it fails, the previous database stays and the manifest notes the failure. `venues` without `prepare`: `docker run ... geogrist venues OUT.sqlite --extract RAW.osm.pbf --url URL`.
+
+Sources:
+
+- **OpenStreetMap:** named objects with `amenity`, `shop`, `tourism`, `leisure`, `craft`, `office` or `historic` (the keys Simple Location's Overpass provider asks for), minus street furniture (benches, ATMs, post boxes, toilets...). Areas keep their outlines. Read from the unfiltered extract.
+- **Overture Maps places:** only in the categories people visit (food and drink, shopping, lodging, travel, sports, culture, entertainment, education, community, geographic features, personal services, hospitals), not business services or outpatient medical care, with confidence of at least 0.7, not marked closed, and with a website or phone number (places with neither are mostly pages users made: an artwork, or a museum again under a visitor's name for it). A place with a similar name to an OSM venue within 100 m, or inside its outline, isn't added; it fills that venue's missing website, phone, address and so on. Places named in a script the extract's OSM names barely use (Japanese names in Berlin) are left out.
+
+| Setting | Default | |
+|---|---|---|
+| `venue_sources` | `["osm", "overture"]` | |
+| `venue_outlines` | `true` | area outlines, and each venue's parent: the smallest venue containing it (a shop in a mall, the mall in a park) |
+| `venue_hours` | `true` | opening hours, so Thereabouts can rank venues closed at a post's time lower |
+| `venue_extra_kinds` | `true` | also airports, stations, peaks, beaches, waterfalls, squares, national parks, lighthouses and named buildings |
+| `venue_ranking` | `true` | a prominence score (Wikidata, website, size, Overture confidence) |
+| `venue_details` | `true` | Wikidata, brand, operator, cuisine, socials, email, names in `venue_languages` and the country's official languages, alternate names |
+| `venue_languages` | `["en"]` | name languages to keep besides the local ones; `["all"]` keeps every language |
+| `venue_min_confidence` | `0.7` | Overture confidence threshold |
+| `venue_overture_categories` | the list above | top levels of Overture's taxonomy to take places from |
+| `venue_overture_require_contact` | `true` | only Overture places with a website or phone number |
+
 ## Measuring extracts
 
 ```sh
@@ -184,4 +207,4 @@ Each field (country code, state, county, city, road, house number) is scored as 
 
 ## Data licenses
 
-This repository contains no data. What it downloads keeps its own license: OpenStreetMap is ODbL (an index built from OSM mixed with other data is a derived database), TIGER/Line and the NAD are US public domain, and Overture's address sources vary, some marked proprietary.
+This repository contains no data. What it downloads keeps its own license: OpenStreetMap is ODbL (an index built from OSM mixed with other data is a derived database), Overture places are CDLA-Permissive-2.0, TIGER/Line and the NAD are US public domain, and Overture's address sources vary, some marked proprietary.

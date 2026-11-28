@@ -17,6 +17,10 @@ case "${1:-help}" in
 		shift
 		exec python /app/tools/evaluate.py "$@"
 		;;
+	venues)
+		shift
+		exec python /app/tools/venues.py "$@"
+		;;
 	help | -h | --help)
 		echo "Usage: docker run ... IMAGE COMMAND [options]"
 		echo
@@ -26,6 +30,7 @@ case "${1:-help}" in
 		echo "  measure      what extracts give the indexer, compared with other sources"
 		echo "  testpoints   build test points with known answers"
 		echo "  evaluate     score a geocoder server against test points; compare runs"
+		echo "  venues       build a venue database for Thereabouts by hand (prepare does it with venues = true)"
 		;;
 	*)
 		exec "$@"
