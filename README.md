@@ -6,7 +6,7 @@ Prepares data for [traccar-geocoder](https://github.com/traccar/traccar-geocoder
 - addresses from the US National Address Database and Overture, deduplicated against OSM;
 - extracts filtered down to what the indexer reads.
 
-Work in progress: it prepares and indexes servers with caching (enhancement stages so far: filtering and boundaries), and has tools to measure extracts and score indexes.
+Work in progress: it prepares and indexes servers with caching (enhancement stages so far: filtering, boundaries and addresses), and has tools to measure extracts and score indexes.
 
 Licensed under the Apache License 2.0, like traccar-geocoder.
 
@@ -74,10 +74,14 @@ Several servers work too. `examples/home-and-travel.toml` has a "home" server fo
 | `regions` / `regions_file` | required | `.osm.pbf` URLs, or a file listing them one per line |
 | `max_age` | `30d` | rebuild after this long (`12h`, `30d`, ...), or `off` |
 | `check_sources` | `true` | after `max_age`, rebuild only if an extract changed on its server |
-| `stages` | `["filter"]` | enhancements, in order: `filter` keeps only what the indexer reads; `boundaries` completes boundaries (below) |
+| `stages` | `["filter"]` | enhancements, in order: `filter` keeps only what the indexer reads; `boundaries` completes boundaries; `addresses` merges addresses (both below) |
 | `boundary_levels` | `[2, 4]` | admin levels the boundaries stage completes |
 | `census_places` | `true` | add US census-designated places |
 | `disputed` | `"skip"` | `"include"` also completes countries with a border Overture marks disputed |
+| `address_sources` | `["nad", "overture"]` | address sources, in priority order |
+| `address_exclude_licenses` | `[]` | drop source records with these licenses, e.g. `["LicenseRef-Proprietary"]` |
+| `addr_place` | `true` | index OSM addresses that have `addr:place` but no street |
+| `address_city` | `"none"` | `"source"` gives imported addresses the source's postal city |
 | `street_level`, `admin_level`, `all_roads` | | passed to build-index; give the server the same levels |
 
 A server is rebuilt when:
@@ -103,7 +107,7 @@ services:
     volumes: ["./data/geocoder:/data"]
 ```
 
-For scheduled refreshes, `prepare --rebuilt-exit-code 3` exits with 3 when it rebuilt something, so a cron job can restart only then. `status` shows what each index was built from, and whether the config changed since. The pipeline image includes traccar-geocoder's `build-index` (`--build-arg GEOCODER_VERSION=...`, matching the server image). Without Docker or `build-index`, `prepare` writes `pbf/` and removes the index, and the geocoder image builds it on start.
+For scheduled refreshes, `prepare --rebuilt-exit-code 3` exits with 3 when it rebuilt something, so a scheduled job (a systemd timer or cron) can restart the geocoder only then. `status` shows what each index was built from, and whether the config changed since. The pipeline image includes traccar-geocoder's `build-index` (`--build-arg GEOCODER_VERSION=...`, matching the server image). Without Docker or `build-index`, `prepare` writes `pbf/` and removes the index, and the geocoder image builds it on start.
 
 ## The boundaries stage
 
@@ -116,6 +120,19 @@ A sub-country extract (a US state, Berlin, Greater London) cuts its country's bo
 **Disputed borders.** Countries with a border Overture marks disputed, and their states, are not completed unless `disputed = "include"`. Points there keep the extract's own answer, possibly no country, rather than one side's border. Boundaries OSM already has are never replaced.
 
 Scored on 12,000 test points in eight extracts against the same data without the stage: country 0% → 99–100% in the five sub-country extracts, state in southern California 0% → 99% and Greater London 0% → 100%, city in Florida 80% → 94%. About 0.5% of points newly answer a wrong city, from the indexer's town fallback once a country is present.
+
+## The addresses stage
+
+The indexer only reads addresses with both `addr:housenumber` and `addr:street`, and OSM's US address coverage is patchy. The `addresses` stage writes `addresses-<extract>.osm.pbf` beside each extract, as nodes, leaving the extract untouched:
+
+- **OSM addresses with `addr:place` but no street** (common in villages in much of Europe), with the place as the street, since the indexer otherwise drops them.
+- **Addresses from other sources**, inside the extract's Geofabrik polygon, in `address_sources` order: `nad`, the US National Address Database (public domain; US extracts only), and `overture`, the Overture Maps addresses theme (per-record licenses, mostly open). An address is skipped when OSM, or a source earlier in the list, already has the same house number on the same street within 50 m. Street names are compared after normalizing case, punctuation and type words (`Street`/`St`); where the street matches an OSM street, OSM's spelling is written. Records whose street is only a type word ("St") are dropped.
+
+Imported addresses carry no `addr:city` by default. The server answers the city from the nearest address's `addr:city` when it has one, and sources give postal cities ("Miami" for unincorporated Miami-Dade, or the NAD's "Unincorporated"), which would override the boundaries. With `address_city = "source"` they keep the source's city, minus placeholders like "Unincorporated" or "Not stated".
+
+The NAD is downloaded once (8.5 GB), converted to `work/nad/nad.parquet` (1.7 GB; the conversion needs about 50 GB of temporary space) and the zip deleted unless `PIPELINE_KEEP_DOWNLOADS=1`. Overture addresses are read from its public S3 bucket per extract and cached in `work/`. The stage takes minutes per extract and makes US indexes noticeably larger: about 5 to 8 million addresses for a large US state.
+
+Scored on 12,000 test points against the same data with boundaries only, with each test point's own record held out of the merge: house numbers found at the exact address went from 3% to 96% for NAD points in Florida, 12% to 94% in southern California and 63% to 91% in the US Northeast, and roads improved similarly. Points from OSM were unchanged. Where Overture is the only source the holdout understates the gain, since the withheld record is often the only copy.
 
 ## Measuring extracts
 

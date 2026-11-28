@@ -215,7 +215,8 @@ def prepare_nad():
     nad_dir = os.path.dirname(NAD_PARQUET)
     zip_path = os.path.join(nad_dir, "TXT.zip")
     if not os.path.exists(zip_path):
-        raise RuntimeError(f"{zip_path} missing; download it from {NAD_URL}")
+        log(f"  downloading the National Address Database (about 8.5 GB) from {NAD_URL}")
+        fetch(NAD_URL, zip_path)
     txts = [n for n in subprocess.run(["unzip", "-Z1", zip_path], capture_output=True, text=True,
                                       check=True).stdout.split() if n.lower().endswith(".txt")]
     if not txts:

@@ -2,7 +2,7 @@
 # from a list you edit. A geocoding client such as Simple Location asks them in order.
 
 [defaults]
-stages = ["filter", "boundaries"]
+stages = ["filter", "boundaries", "addresses"]
 
 [servers.home]
 data_dir = "/data/home"

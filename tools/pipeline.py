@@ -23,11 +23,21 @@ Server settings (default):
   check_sources   after max_age, rebuild only if a source changed (true).
   stages          enhancements, in order (["filter"]). "filter" keeps only what the indexer
                   reads; "boundaries" adds cut-off country and state boundaries and US
-                  census-designated places in a separate file (see boundaries.py).
+                  census-designated places in a separate file (see boundaries.py);
+                  "addresses" adds OSM addresses with addr:place but no street, and
+                  addresses from other sources not already in the extract (addresses.py).
   boundary_levels admin levels the boundaries stage completes ([2, 4]).
   census_places   add US census-designated places (true).
   disputed        "skip" (default): don't complete countries with a border Overture marks
                   disputed, or their states; "include" completes them too.
+  address_sources sources in priority order (["nad", "overture"]); nad is used only for
+                  US extracts and downloads the NAD once (8.5 GB) into work/nad/.
+  address_exclude_licenses
+                  drop source records with these licenses ([]), e.g.
+                  ["LicenseRef-Proprietary"].
+  addr_place      write addr:place-only addresses with the place as street (true).
+  address_city    "none" (default): imported addresses carry no addr:city, so the city
+                  comes from boundaries; "source": the source's postal city.
   street_level, admin_level, all_roads
                   passed to build-index, as the image's STREET_LEVEL, ADMIN_LEVEL and
                   INDEX_ALL_ROADS do. Give the server the same levels.
@@ -62,13 +72,14 @@ import tomllib
 
 from common import WORK, filter_extract, log
 
-PIPELINE_VERSION = "0.2.0"  # bump when output changes, so indexes get rebuilt
+PIPELINE_VERSION = "0.3.0"  # bump when output changes, so indexes get rebuilt
 MANIFEST = "pipeline.json"
 DEFAULTS = {"max_age": "30d", "check_sources": True, "stages": ["filter"]}
 KNOWN = {"data_dir", "regions", "regions_file", "max_age", "check_sources", "stages",
          "street_level", "admin_level", "all_roads",
-         "boundary_levels", "census_places", "disputed"}
-STAGES = {"filter", "boundaries"}
+         "boundary_levels", "census_places", "disputed",
+         "address_sources", "address_exclude_licenses", "addr_place", "address_city"}
+STAGES = {"filter", "boundaries", "addresses"}
 
 
 # --- Config ------------------------------------------------------------------------
@@ -140,7 +151,9 @@ def builder_version():
 def fingerprint(s):
     """What the index depends on, apart from source data."""
     wanted = {k: s.get(k) for k in ("regions", "stages", "street_level", "admin_level", "all_roads",
-                                    "boundary_levels", "census_places", "disputed")}
+                                    "boundary_levels", "census_places", "disputed",
+                                    "address_sources", "address_exclude_licenses", "addr_place",
+                                    "address_city")}
     wanted["pipeline"] = PIPELINE_VERSION
     wanted["builder"] = builder_version() or "geocoder-image"
     return hashlib.sha256(json.dumps(wanted, sort_keys=True).encode()).hexdigest()[:16]
@@ -278,6 +291,17 @@ def build(s):
                     "boundary_levels": s.get("boundary_levels", [2, 4]),
                     "census_places": s.get("census_places", True),
                     "disputed": s.get("disputed", "skip"),
+                })
+                if extra:
+                    outputs.append(extra)
+            elif stage == "addresses":
+                from addresses import make_addresses
+                extra = make_addresses(path, url, {
+                    "address_sources": s.get("address_sources", ["nad", "overture"]),
+                    "address_exclude_licenses": s.get("address_exclude_licenses", []),
+                    "addr_place": s.get("addr_place", True),
+                    "address_city": s.get("address_city", "none"),
+                    "nad_download": True,
                 })
                 if extra:
                     outputs.append(extra)
