@@ -1,9 +1,12 @@
 # Changelog
 
-Geogrist is in development; versions below 1.0 may change settings and outputs. The
+Geogrist is in beta: settings and outputs may change before 1.0.0. The
 version is `PIPELINE_VERSION` in `tools/pipeline.py`, and a new one rebuilds every server.
 
-## Unreleased
+## 1.0.0-beta.1 (2026-11-29)
+
+First public beta. Settings and outputs may still change before 1.0.0.
+
 
 - **Overture address records marked `LicenseRef-Proprietary` are left out by default** (`address_exclude_licenses = ["LicenseRef-Proprietary"]`): a database offered under the ODbL can't carry them. `[]` keeps them.
 - Attribution: each build writes `<data_dir>/ATTRIBUTION.txt` with every source and address dataset, its licence and count, marked where credit is required; the venue database's attribution names the address datasets that require credit. The addresses stage logs new records by licence and keeps per-dataset counts in `addresses-<extract>.osm.pbf.json`. The Overture address cache now includes each record's dataset (`-v2`), so it is fetched again once.

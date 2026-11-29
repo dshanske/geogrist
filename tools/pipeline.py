@@ -86,7 +86,7 @@ import tomllib
 from common import WORK, filter_extract, log
 from names import localize
 
-PIPELINE_VERSION = "0.5.6"  # bump when output changes, so indexes get rebuilt
+PIPELINE_VERSION = "1.0.0-beta.1"  # bump when output changes, so indexes get rebuilt
 MANIFEST = "pipeline.json"
 DEFAULTS = {"max_age": "30d", "check_sources": True, "stages": ["filter"],
             "address_exclude_licenses": ["LicenseRef-Proprietary"]}

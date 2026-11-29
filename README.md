@@ -12,6 +12,10 @@ Geogrist turns open map data into ready-to-serve data for self-hosted geo server
 
 Licensed under the Apache License 2.0, like traccar-geocoder.
 
+## Trying it
+
+Geogrist is in beta. Install it (below) and point it at a small extract first: `examples/pipeline.toml` builds Monaco in a minute. To try the results without building anything, ask for a key to the [Thereabouts](https://github.com/dshanske/thereabouts) test instance (see its README).
+
 ## Installation
 
 ### Docker
