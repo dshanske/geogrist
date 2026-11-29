@@ -815,6 +815,8 @@ class Writer:
         closed = db.execute("SELECT count(*) FROM venue WHERE status IS NOT NULL").fetchone()[0]
         meta = {**meta, "closed": closed}
         db.execute("INSERT INTO venue_fts (rowid, name, alt_names) SELECT id, name, coalesce(alt_names, '') FROM venue")
+        # For finding a venue's children (Thereabouts' /v1/venue/{uid}/children).
+        db.execute("CREATE INDEX venue_parent ON venue (parent) WHERE parent IS NOT NULL")
         db.executemany("INSERT INTO meta VALUES (?, ?)",
                        [(k, v if isinstance(v, str) else json.dumps(v)) for k, v in
                         {"schema_version": SCHEMA_VERSION, **meta, "count": len(self.seen)}.items()])
