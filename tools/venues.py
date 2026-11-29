@@ -137,6 +137,9 @@ def osm_filter(raw, extra_kinds, tmpdir):
 
 
 def kind_of(tags, extra_kinds):
+    boundary = tags.get("boundary")
+    if boundary and boundary not in EXTRA_KINDS["boundary"]:
+        return None  # historic wards, parishes, registration districts: areas, not places to go
     for k in BASE_KEYS:
         v = tags.get(k)
         if v and v not in ("no", "vacant", "disused") and v not in SKIP_VALUES.get(k, ()):

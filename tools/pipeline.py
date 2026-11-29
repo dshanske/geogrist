@@ -78,7 +78,7 @@ import tomllib
 
 from common import WORK, filter_extract, log
 
-PIPELINE_VERSION = "0.5.0"  # bump when output changes, so indexes get rebuilt
+PIPELINE_VERSION = "0.5.1"  # bump when output changes, so indexes get rebuilt
 MANIFEST = "pipeline.json"
 DEFAULTS = {"max_age": "30d", "check_sources": True, "stages": ["filter"]}
 KNOWN = {"data_dir", "regions", "regions_file", "max_age", "check_sources", "stages",

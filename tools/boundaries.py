@@ -9,7 +9,8 @@ undoes the stage. It adds:
    Greater London) holds its country's and often its state's boundary relation, cut
    off at the extract edge, so the indexer can't assemble it. For each such relation
    (admin_level 2 with ISO3166-1:alpha2, admin_level 4 with ISO3166-2), the stage adds
-   the area Overture Maps has under the same code (its land area), with the OSM
+   the area Overture Maps has under the same code (its maritime area, so the coast
+   and small islands are covered, or else its land area), with the OSM
    relation's own name and codes. It never adds a boundary the extract doesn't already
    have, and trims each added area so it never overlaps a boundary OSM has at that
    level, which keeps border slivers from answering the wrong country.
@@ -137,17 +138,23 @@ def decode(data):
 
 # --- Sources -----------------------------------------------------------------------
 
-def overture_land(release, subtype, column, codes):
-    """{code: geometry} of Overture land division areas, e.g. ('region', 'region', ['US-CA'])."""
+def overture_area(release, subtype, column, codes):
+    """{code: geometry} of Overture division areas, e.g. ('region', 'region', ['US-CA']): the
+    maritime area (land and territorial sea) where Overture has one, else the land area. The
+    land area stops at the shoreline, which left piers, beaches and small islands (Ellis
+    Island) without a country."""
     if not codes:
         return {}
     base = f"s3://overturemaps-us-west-2/release/{release}/theme=divisions/type=division_area/*"
     in_list = ", ".join("'" + c.replace("'", "") + "'" for c in codes)
     rows = duck().execute(f"""
-        SELECT {column}, ST_AsWKB(geometry) FROM read_parquet('{base}')
-        WHERE subtype = '{subtype}' AND class = 'land' AND {column} IN ({in_list})
+        SELECT {column}, class, ST_AsWKB(geometry) FROM read_parquet('{base}')
+        WHERE subtype = '{subtype}' AND class IN ('land', 'maritime') AND {column} IN ({in_list})
     """).fetchall()
-    return {code: shapely.from_wkb(bytes(g)) for code, g in rows}
+    areas = {}
+    for code, cls, g in sorted(rows, key=lambda r: r[1] == "maritime"):  # maritime last, so it wins
+        areas[code] = shapely.from_wkb(bytes(g))
+    return areas
 
 
 def disputed_countries(release):
@@ -244,7 +251,7 @@ def additions(osm, poly, release, settings):
     for level, subtype, column in (("2", "country", "country"), ("4", "region", "region")):
         if str(level) not in [str(x) for x in settings.get("boundary_levels", [2, 4])]:
             continue
-        areas = overture_land(release, subtype, column, list(wanted[level]))
+        areas = overture_area(release, subtype, column, list(wanted[level]))
         existing = unary_union(osm["geoms"][level]).buffer(CLIP_MARGIN) if osm["geoms"][level] else None
         for code, rel in sorted(wanted[level].items()):
             country = code.split("-")[0]
