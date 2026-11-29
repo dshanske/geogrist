@@ -3,7 +3,7 @@
 
 Unlike the stages, this doesn't feed traccar-geocoder's index. For a server with
 venues = true, prepare writes <data_dir>/venues/venues.sqlite from all its extracts,
-in the layout Thereabouts reads (its docs/schema.md, schema version 1, or 2 with closed venues).
+in the layout Thereabouts reads (its docs/schema.md, schema version 1).
 
 Sources (venue_sources):
   osm       named objects with one of the keys Simple Location's Overpass provider asks
@@ -26,8 +26,6 @@ Closed venues (venue_closed, false by default): also OSM venues whose kind survi
   (without the confidence threshold, since closing lowers it). They get status "closed" or
   "temporarily_closed", for clients that look up places from the past; servers hide them
   unless asked. A closed place only merges with a closed one, and an open with an open.
-  Without closed venues the file is schema version 1; with them, version 2, so a server
-  that doesn't know the status column refuses it instead of showing them as open.
 
 What is stored can be turned off, each with a setting (all true by default):
   venue_outlines    area outlines, and each venue's parent: the smallest venue outline
@@ -56,7 +54,7 @@ import shapely
 
 from common import WORK, duck, log, overture_release, poly_wkt
 
-SCHEMA_VERSION = 1          # 2 when the file holds closed venues
+SCHEMA_VERSION = 1  # unchanged until a first release; then bump on incompatible changes
 LIFECYCLE = ("disused:", "was:", "abandoned:")
 BASE_KEYS = ["amenity", "shop", "tourism", "leisure", "craft", "office", "historic"]
 # Extra kinds: key -> accepted values (None: any value).
@@ -559,7 +557,7 @@ class Writer:
         db.execute("INSERT INTO venue_fts (rowid, name, alt_names) SELECT id, name, coalesce(alt_names, '') FROM venue")
         db.executemany("INSERT INTO meta VALUES (?, ?)",
                        [(k, v if isinstance(v, str) else json.dumps(v)) for k, v in
-                        {"schema_version": 2 if closed else SCHEMA_VERSION, **meta, "count": len(self.seen)}.items()])
+                        {"schema_version": SCHEMA_VERSION, **meta, "count": len(self.seen)}.items()])
         db.commit()
         db.execute("VACUUM")
         db.close()
