@@ -3,7 +3,7 @@
 
 Unlike the stages, this doesn't feed traccar-geocoder's index. For a server with
 venues = true, prepare writes <data_dir>/venues/venues.sqlite from all its extracts,
-in the layout Thereabouts reads (its docs/schema.md, schema version 1).
+in the layout Thereabouts reads (its docs/schema.md, schema version 1, or 2 with closed venues).
 
 Sources (venue_sources):
   osm       named objects with one of the keys Simple Location's Overpass provider asks
@@ -19,6 +19,15 @@ Sources (venue_sources):
             again under a visitor's name for it.
             A place matching an OSM venue (similar name within 100 m) isn't added; it
             fills the OSM venue's missing website, phone and so on instead.
+
+Closed venues (venue_closed, false by default): also OSM venues whose kind survives only
+  behind a lifecycle prefix (disused:shop=*, was:amenity=*, abandoned:*), named by name or
+  was:/disused:/abandoned:name, and Overture places marked permanently or temporarily closed
+  (without the confidence threshold, since closing lowers it). They get status "closed" or
+  "temporarily_closed", for clients that look up places from the past; servers hide them
+  unless asked. A closed place only merges with a closed one, and an open with an open.
+  Without closed venues the file is schema version 1; with them, version 2, so a server
+  that doesn't know the status column refuses it instead of showing them as open.
 
 What is stored can be turned off, each with a setting (all true by default):
   venue_outlines    area outlines, and each venue's parent: the smallest venue outline
@@ -47,7 +56,8 @@ import shapely
 
 from common import WORK, duck, log, overture_release, poly_wkt
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 1          # 2 when the file holds closed venues
+LIFECYCLE = ("disused:", "was:", "abandoned:")
 BASE_KEYS = ["amenity", "shop", "tourism", "leisure", "craft", "office", "historic"]
 # Extra kinds: key -> accepted values (None: any value).
 EXTRA_KINDS = {
@@ -116,21 +126,25 @@ def settings_defaults(settings):
     d = {"venue_sources": ["osm", "overture"], "venue_outlines": True, "venue_hours": True,
          "venue_extra_kinds": True, "venue_ranking": True, "venue_details": True,
          "venue_min_confidence": 0.7, "venue_overture_require_contact": True, "venue_overture_categories": DEFAULT_OVERTURE_CATEGORIES,
-         "venue_languages": ["en"]}
+         "venue_languages": ["en"], "venue_closed": False}
     d.update({k: v for k, v in settings.items() if k.startswith("venue_") and v is not None})
     return d
 
 
 # --- OSM -------------------------------------------------------------------------------
 
-def osm_filter(raw, extra_kinds, tmpdir):
+def osm_filter(raw, extra_kinds, tmpdir, closed=False):
     """A small file of named venue candidates (and the nodes and ways they need)."""
     keys = BASE_KEYS + (list(EXTRA_KINDS) if extra_kinds else [])
+    names = ["name"]
+    if closed:
+        keys += [p + k for p in LIFECYCLE for k in keys]
+        names += [p + "name" for p in LIFECYCLE]
     step1 = os.path.join(tmpdir, "keys.osm.pbf")
     step2 = os.path.join(tmpdir, "named.osm.pbf")
     subprocess.run(["osmium", "tags-filter", "--overwrite", "-o", step1, raw] + [f"nwr/{k}" for k in keys],
                    check=True, stdout=subprocess.DEVNULL)
-    subprocess.run(["osmium", "tags-filter", "--overwrite", "-o", step2, step1, "nwr/name"],
+    subprocess.run(["osmium", "tags-filter", "--overwrite", "-o", step2, step1] + [f"nwr/{k}" for k in names],
                    check=True, stdout=subprocess.DEVNULL)
     os.remove(step1)
     return step2
@@ -156,20 +170,37 @@ def kind_of(tags, extra_kinds):
     return None
 
 
+def closed_kind(tags, extra_kinds):
+    """(kind, name) of a venue that closed: its kind only behind a lifecycle prefix
+    (disused:shop=bakery), its name as name or with the same prefix (was:name)."""
+    for p in LIFECYCLE:
+        bare = {k[len(p):]: v for k, v in tags.items() if k.startswith(p)}
+        if not bare:
+            continue
+        kind = kind_of(bare, extra_kinds)  # from the prefixed keys only: a live building=yes stays
+        name = tags.get("name") or bare.get("name")
+        if kind and name:
+            return kind, name
+    return None, None
+
+
 def osm_venues(raw, s):
     """Venue dicts from an unfiltered extract."""
     t = time.time()
     rows = []
     wkb = osmium.geom.WKBFactory()
     with tempfile.TemporaryDirectory(dir=os.path.join(WORK, "tmp") if os.path.isdir(os.path.join(WORK, "tmp")) else None) as tmp:
-        small = osm_filter(raw, s["venue_extra_kinds"], tmp)
+        small = osm_filter(raw, s["venue_extra_kinds"], tmp, s["venue_closed"])
         for o in osmium.FileProcessor(small).with_areas():
             if o.is_way() or o.is_relation():
                 continue  # closed ways and multipolygons come back as areas
             tags = {t.k: t.v for t in o.tags}
-            if "name" not in tags:
-                continue
-            kind = kind_of(tags, s["venue_extra_kinds"])
+            status = None
+            kind = kind_of(tags, s["venue_extra_kinds"]) if "name" in tags else None
+            if not kind and s["venue_closed"]:
+                kind, name = closed_kind(tags, s["venue_extra_kinds"])
+                if kind:
+                    tags["name"], status = name, "closed"
             if not kind:
                 continue
             geom = None
@@ -190,7 +221,9 @@ def osm_venues(raw, s):
                 pt = geom.representative_point()
                 lon, lat = pt.x, pt.y
                 uid = f"osm:{'way' if o.from_way() else 'relation'}/{o.orig_id()}"
-            rows.append(osm_row(uid, tags, kind, lon, lat, geom, s))
+            r = osm_row(uid, tags, kind, lon, lat, geom, s)
+            r["status"] = status
+            rows.append(r)
     log(f"      osm: {len(rows):,} venues from {os.path.basename(raw)} in {time.time() - t:.0f}s")
     return rows
 
@@ -263,16 +296,20 @@ def overture_table(c, n0, name, wkt, bounds, release, s):
     tops = ", ".join("'" + x.replace("'", "") + "'" for x in s["venue_overture_categories"]) or "''"
     extra = ", ".join(f"'{x}'" for x in DEFAULT_OVERTURE_EXTRA)
     contact = "AND (websites[1] IS NOT NULL OR phones[1] IS NOT NULL)" if s["venue_overture_require_contact"] else ""
+    keep = f"(confidence >= {float(s['venue_min_confidence'])} AND coalesce(operating_status, 'open') = 'open')"
+    if s["venue_closed"]:
+        keep = f"({keep} OR operating_status IN ('permanently_closed', 'temporarily_closed'))"
     c.execute(f"""
         INSERT INTO ovt
         SELECT {n0} + row_number() OVER () AS n, 'overture:' || id, names.primary, norm_name(names.primary),
                basic_category, taxonomy.hierarchy[-1], confidence, websites[1], phones[1], emails[1],
                to_json(socials)::VARCHAR, brand.names.primary, brand.wikidata, to_json(names.common)::VARCHAR,
                addresses[1].freeform, addresses[1].locality, addresses[1].region, addresses[1].postcode,
-               upper(left(addresses[1].country, 2)), ST_X(geometry), ST_Y(geometry)
+               upper(left(addresses[1].country, 2)), ST_X(geometry), ST_Y(geometry),
+               CASE operating_status WHEN 'permanently_closed' THEN 'closed'
+                                     WHEN 'temporarily_closed' THEN 'temporarily_closed' END
         FROM read_parquet('{path}')
-        WHERE names.primary IS NOT NULL AND confidence >= {float(s['venue_min_confidence'])}
-          AND coalesce(operating_status, 'open') = 'open' {contact}
+        WHERE names.primary IS NOT NULL AND {keep} {contact}
           AND (taxonomy.hierarchy[1] IN ({tops}) OR taxonomy.hierarchy[2] IN ({extra}) OR basic_category IN ({extra}))
     """)
     n = c.execute(f"SELECT count(*) FROM ovt WHERE n > {n0}").fetchone()[0]
@@ -374,8 +411,11 @@ def merge(c, osm, n0, n1, tmpdir):
         ) WHERE starts_with(ko, kn) OR starts_with(kn, ko) OR jaro_winkler_similarity(ko, kn) >= 0.7
         GROUP BY n, i, ko, kn
     """).fetchall()
+    closed_n = {n for (n,) in c.execute(f"SELECT n FROM ovt WHERE n > {n0} AND n <= {n1} AND status IS NOT NULL").fetchall()}
     best = {}
     for n, i, ko, kn, d, inside in cand:
+        if (n in closed_n) != bool(osm[i].get("status")):
+            continue  # an open place and a closed one with the same name: a successor, not the same venue
         if similarity(ko, kn, SequenceMatcher) >= (0.9 if inside else 0.8):
             if n not in best or d < best[n][0]:
                 best[n] = (d, i)
@@ -468,7 +508,8 @@ def prominence(r):
 COLUMNS = ["uid", "source", "name", "category_key", "category", "overture_category", "lat", "lon",
            "street_number", "street", "locality", "region", "postcode", "country_code",
            "url", "phone", "email", "photo", "wikipedia", "wikidata", "brand", "cuisine", "opening_hours",
-           "names", "alt_names", "socials", "extra", "confidence", "prominence", "area", "parent", "outline"]
+           "names", "alt_names", "socials", "extra", "confidence", "prominence", "area", "parent", "outline",
+           "status"]
 
 DDL = """
     PRAGMA journal_mode = OFF;
@@ -480,7 +521,7 @@ DDL = """
         street_number TEXT, street TEXT, locality TEXT, region TEXT, postcode TEXT, country_code TEXT,
         url TEXT, phone TEXT, email TEXT, photo TEXT, wikipedia TEXT, wikidata TEXT, brand TEXT,
         cuisine TEXT, opening_hours TEXT, names TEXT, alt_names TEXT, socials TEXT, extra TEXT,
-        confidence REAL, prominence REAL, area REAL, parent TEXT, outline BLOB);
+        confidence REAL, prominence REAL, area REAL, parent TEXT, outline BLOB, status TEXT);
     CREATE VIRTUAL TABLE venue_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
     CREATE VIRTUAL TABLE venue_fts USING fts5(name, alt_names, content='venue', content_rowid='id',
                                               tokenize='unicode61 remove_diacritics 2');
@@ -513,10 +554,12 @@ class Writer:
 
     def close(self, meta):
         db = self.db
+        closed = db.execute("SELECT count(*) FROM venue WHERE status IS NOT NULL").fetchone()[0]
+        meta = {**meta, "closed": closed}
         db.execute("INSERT INTO venue_fts (rowid, name, alt_names) SELECT id, name, coalesce(alt_names, '') FROM venue")
         db.executemany("INSERT INTO meta VALUES (?, ?)",
                        [(k, v if isinstance(v, str) else json.dumps(v)) for k, v in
-                        {"schema_version": SCHEMA_VERSION, **meta, "count": len(self.seen)}.items()])
+                        {"schema_version": 2 if closed else SCHEMA_VERSION, **meta, "count": len(self.seen)}.items()])
         db.commit()
         db.execute("VACUUM")
         db.close()
@@ -539,7 +582,7 @@ def overture_rows(c, s, langs, parent_of):
                  "overture_category": v["basic"], "lon": v["lon"], "lat": v["lat"], "street": v["street"],
                  "locality": v["locality"], "region": v["region"], "postcode": v["postcode"],
                  "country_code": v["country_code"] or None, "url": v["url"], "phone": v["phone"],
-                 "parent": parent_of.get(v["n"])}
+                 "parent": parent_of.get(v["n"]), "status": v["status"]}
             if s["venue_ranking"]:
                 r["confidence"] = v["confidence"]
             if s["venue_details"]:
@@ -564,7 +607,7 @@ def make_venues(extracts, out, settings, pipeline_version=None):
     c.execute("""CREATE OR REPLACE TEMP TABLE ovt (n BIGINT, uid VARCHAR, name VARCHAR, kn VARCHAR, basic VARCHAR,
                  leaf VARCHAR, confidence DOUBLE, url VARCHAR, phone VARCHAR, email VARCHAR, socials VARCHAR,
                  brand VARCHAR, brand_wikidata VARCHAR, names VARCHAR, street VARCHAR, locality VARCHAR,
-                 region VARCHAR, postcode VARCHAR, country_code VARCHAR, lon DOUBLE, lat DOUBLE)""")
+                 region VARCHAR, postcode VARCHAR, country_code VARCHAR, lon DOUBLE, lat DOUBLE, status VARCHAR)""")
     osm, n0 = [], 0
     tmproot = os.path.join(WORK, "tmp")
     os.makedirs(tmproot, exist_ok=True)
@@ -612,7 +655,7 @@ def make_venues(extracts, out, settings, pipeline_version=None):
             "generator_version": pipeline_version or "", "overture_release": release or "",
             "regions": [u for _, u in extracts],
             "features": {k: s[k] for k in ("venue_sources", "venue_outlines", "venue_hours", "venue_extra_kinds",
-                                           "venue_ranking", "venue_details")},
+                                           "venue_ranking", "venue_details", "venue_closed")},
             "attribution": "© OpenStreetMap contributors (ODbL)" + ("; Overture Maps Foundation (CDLA-Permissive-2.0)"
                                                                   if release else "")}
     n = w.close(meta)
@@ -629,8 +672,9 @@ def main():
     ap.add_argument("--sources", default="osm,overture")
     for f in ("outlines", "hours", "extra-kinds", "ranking", "details"):
         ap.add_argument(f"--no-{f}", action="store_true")
+    ap.add_argument("--closed", action="store_true", help="also closed venues (venue_closed)")
     args = ap.parse_args()
-    settings = {"venue_sources": args.sources.split(",")}
+    settings = {"venue_sources": args.sources.split(","), "venue_closed": args.closed}
     for f in ("outlines", "hours", "extra-kinds", "ranking", "details"):
         settings["venue_" + f.replace("-", "_")] = not getattr(args, "no_" + f.replace("-", "_"))
     make_venues(list(zip(args.extract, args.url)), args.out, settings)

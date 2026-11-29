@@ -78,7 +78,7 @@ import tomllib
 
 from common import WORK, filter_extract, log
 
-PIPELINE_VERSION = "0.5.1"  # bump when output changes, so indexes get rebuilt
+PIPELINE_VERSION = "0.5.2"  # bump when output changes, so indexes get rebuilt
 MANIFEST = "pipeline.json"
 DEFAULTS = {"max_age": "30d", "check_sources": True, "stages": ["filter"]}
 KNOWN = {"data_dir", "regions", "regions_file", "max_age", "check_sources", "stages",
@@ -87,7 +87,7 @@ KNOWN = {"data_dir", "regions", "regions_file", "max_age", "check_sources", "sta
          "address_sources", "address_exclude_licenses", "addr_place", "address_city",
          "venues", "venue_sources", "venue_outlines", "venue_hours", "venue_extra_kinds", "venue_ranking",
          "venue_details", "venue_min_confidence", "venue_overture_categories",
-         "venue_overture_require_contact", "venue_languages"}
+         "venue_overture_require_contact", "venue_languages", "venue_closed"}
 VENUE_KEYS = sorted(k for k in KNOWN if k == "venues" or k.startswith("venue_"))
 STAGES = {"filter", "boundaries", "addresses"}
 
