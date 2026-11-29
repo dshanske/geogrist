@@ -327,6 +327,9 @@ def make_addresses(extract, url, settings, out=None):
         counts[source] = new
         log(f"      {source}: {total:,} in the polygon, {new:,} new ({total - new:,} already there)"
             f" in {time.time() - t:.0f}s")
+        if new:
+            by_license = c.execute("SELECT coalesce(license, '(none)'), count(*) FROM fresh GROUP BY 1 ORDER BY 2 DESC").fetchall()
+            log("        new by license: " + ", ".join(f"{lic} {n:,}" for lic, n in by_license))
 
     interp = []
     if use_tiger:

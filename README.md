@@ -288,4 +288,23 @@ How the venue counts are estimated: OSM venues at about 320,000 per GB of extrac
 
 ## Data licenses
 
-This repository contains no data. What it downloads keeps its own license: OpenStreetMap is ODbL (an index built from OSM mixed with other data is a derived database), Overture places are CDLA-Permissive-2.0, TIGER/Line and the NAD are US public domain, and Overture's address sources vary, some marked proprietary.
+This repository contains no data. What Geogrist downloads keeps its own licence, and what it builds inherits them. Running servers for yourself is one thing. Giving others the files (indexes, venue databases), or answers from a public server, brings each licence's conditions with it.
+
+| Source | Licence | What it asks |
+|---|---|---|
+| OpenStreetMap | ODbL 1.0 | Attribution ("© OpenStreetMap contributors"). An index or venue database built from it is a derived database: if you distribute it, offer it under the ODbL. Answers from a server you run need only the attribution. |
+| Overture Maps places and divisions | CDLA-Permissive-2.0 (places); ODbL for divisions derived from OSM | Keep the licence notice with the data |
+| US Census TIGER/Line, ZCTAs | Public domain | Nothing |
+| US National Address Database | Public domain | Nothing |
+| Overture Maps addresses | Per record, from each source | Some ask for attribution, and some are marked `LicenseRef-Proprietary` (below) |
+
+**Overture addresses vary by record.** Each carries its source's licence. The addresses stage logs how many it adds under each licence (`new by license`). Measured in November 2026 (release 2026-11-18):
+
+| Extract | Overture addresses | Public domain | `LicenseRef-Proprietary` | CC-BY-4.0 (attribution) |
+|---|---|---|---|---|
+| Florida (added to the index) | 7.84 million | 77% | 15% | 8% |
+| US Northeast (all records in the area) | 17.7 million | 74% | 26% | under 0.1% |
+| SoCal (all records in the area) | 7.5 million | 64% | 36% | none |
+| Berlin (all records in the area) | 0.42 million | 94.5% (DL-DE-ZERO-2.0) | none | 5.5% DL-DE-BY-2.0 (attribution) |
+
+Records marked `LicenseRef-Proprietary` come from sources whose terms Overture doesn't relicense openly. For a server only you use, including them is your call. For files or a service others use, leave them out: `address_exclude_licenses = ["LicenseRef-Proprietary"]`. Sources under attribution licences (CC-BY-4.0, DL-DE-BY-2.0) need credit where their addresses are shown. Geogrist doesn't yet add their names to an index's or database's attribution, so either credit Overture's address sources yourself or exclude those licences too.
