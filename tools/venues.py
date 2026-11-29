@@ -8,8 +8,11 @@ in the layout Thereabouts reads (its docs/schema.md, schema version 1).
 Sources (venue_sources):
   osm       named objects with one of the keys Simple Location's Overpass provider asks
             for (amenity, shop, tourism, leisure, craft, office, historic), and with
-            venue_extra_kinds also airports, stations, peaks, beaches, squares, national
-            parks and named buildings. Points, and outlines for areas. Read from the
+            venue_extra_kinds also airports, stations, peaks, beaches, squares (place=square,
+            pedestrian areas), national parks, rides and animal enclosures (attraction=*),
+            trailheads, cemeteries and named buildings. Street furniture (benches, ATMs,
+            information boards, plaques) is left out. venue_tags adds kinds ("healthcare",
+            "highway=rest_area") and venue_skip_tags removes them ("craft", "shop=kiosk"). Points, and outlines for areas. Read from the
             unfiltered extract, since the filter stage keeps only what the geocoder reads.
   overture  Overture Maps places in venue_overture_categories (top levels of Overture's
             taxonomy; by default places people visit, not business services or outpatient
@@ -67,8 +70,17 @@ EXTRA_KINDS = {
     "place": {"square"},
     "boundary": {"national_park", "protected_area"},
     "man_made": {"lighthouse", "pier", "observatory", "windmill", "tower", "bridge"},
+    "attraction": None,       # rides and animal enclosures, often with no tourism tag
+    "highway": {"pedestrian", "trailhead"},   # pedestrian: areas only (squares, plazas)
+    "landuse": {"cemetery"},
     "building": None,
 }
+# Extra kinds kept only when the object is an area.
+AREA_ONLY = {("highway", "pedestrian")}
+# historic=memorial is mostly plaques and Stolpersteine; kept for these kinds of memorial,
+# or when it has Wikidata or is an area, but never these (Stolpersteine have Wikidata).
+MEMORIALS = {"war_memorial", "statue", "monument", "sculpture", "obelisk"}
+SMALL_MEMORIALS = {"stolperstein", "plaque", "blue_plaque", "ghost_bike", "bench", "tree"}
 # Values of the base keys that are street furniture, not places anyone goes to.
 SKIP_VALUES = {
     "amenity": {"bench", "waste_basket", "waste_disposal", "parking_space", "parking_entrance",
@@ -76,9 +88,12 @@ SKIP_VALUES = {
                 "drinking_water", "telephone", "clock", "atm", "toilets", "shelter", "fire_hydrant",
                 "grit_bin", "letter_box", "water_point", "bbq", "hunting_stand", "loading_dock"},
     "leisure": {"picnic_table", "firepit", "slipway", "track", "outdoor_seating", "swimming_pool"},
-    "tourism": {"information"},
     "historic": {"boundary_stone", "milestone", "memorial"},
 }
+# A value kept only with a second tag: tourism=information only for offices and visitor
+# centres, not boards, maps and guideposts.
+REQUIRES = {("tourism", "information"): ("information", {"office", "visitor_centre"})}
+SKIP_BUILDINGS = {"house", "garage", "shed", "roof", "detached", "residential"}
 DEFAULT_OVERTURE_CATEGORIES = [
     "food_and_drink", "shopping", "lodging", "travel_and_transportation", "sports_and_recreation",
     "cultural_and_historic", "arts_and_entertainment", "education", "community_and_government",
@@ -124,16 +139,88 @@ def settings_defaults(settings):
     d = {"venue_sources": ["osm", "overture"], "venue_outlines": True, "venue_hours": True,
          "venue_extra_kinds": True, "venue_ranking": True, "venue_details": True,
          "venue_min_confidence": 0.7, "venue_overture_require_contact": True, "venue_overture_categories": DEFAULT_OVERTURE_CATEGORIES,
-         "venue_languages": ["en"], "venue_closed": False}
+         "venue_languages": ["en"], "venue_closed": False, "venue_tags": [], "venue_skip_tags": []}
     d.update({k: v for k, v in settings.items() if k.startswith("venue_") and v is not None})
     return d
 
 
 # --- OSM -------------------------------------------------------------------------------
 
-def osm_filter(raw, extra_kinds, tmpdir, closed=False):
+def parse_tags(items):
+    """["attraction", "healthcare=hospital", ...] -> {key: set of values, or None for any}."""
+    out = {}
+    for item in items or []:
+        k, _, v = str(item).partition("=")
+        k, v = k.strip(), v.strip()
+        if not k:
+            continue
+        if not v or v == "*":
+            out[k] = None
+        elif out.get(k, set()) is not None:
+            out.setdefault(k, set()).add(v)
+    return out
+
+
+class Kinds:
+    """Which OSM objects are venues: the base keys, the extra kinds (venue_extra_kinds),
+    venue_tags added and venue_skip_tags taken away (lists of "key" or "key=value")."""
+
+    def __init__(self, s):
+        self.extra = dict(EXTRA_KINDS) if s.get("venue_extra_kinds", True) else {}
+        self.added = parse_tags(s.get("venue_tags"))
+        self.skipped = parse_tags(s.get("venue_skip_tags"))
+
+    def keys(self):
+        """osmium tags-filter expressions (key, or key=v1,v2) for the candidates."""
+        exprs = {k: None for k in BASE_KEYS}
+        for source in (self.extra, self.added):
+            for k, values in source.items():
+                if k in exprs and exprs[k] is None:
+                    continue
+                exprs[k] = None if values is None else (exprs.get(k) or set()) | values
+        return [k if v is None else f"{k}={','.join(sorted(v))}" for k, v in exprs.items()]
+
+    def _skipped(self, k, v):
+        vals = self.skipped.get(k, set())
+        return vals is None or v in vals
+
+    def of(self, tags, area=False):
+        """(key, value) of the tag that makes the object a venue, or None."""
+        boundary = tags.get("boundary")
+        if boundary and boundary not in EXTRA_KINDS["boundary"] and "boundary" not in self.added:
+            return None  # historic wards, parishes, registration districts: areas, not places to go
+        for k in BASE_KEYS:
+            v = tags.get(k)
+            if not v or v in ("no", "vacant", "disused") or self._skipped(k, v):
+                continue
+            added = self.added.get(k, set())
+            if ((k, v) == ("historic", "memorial") and tags.get("memorial") not in SMALL_MEMORIALS
+                    and (tags.get("memorial") in MEMORIALS or tags.get("wikidata") or area)):
+                return k, v
+            if v in SKIP_VALUES.get(k, ()) and not (added is None or v in added):
+                continue
+            need = REQUIRES.get((k, v))
+            if need and tags.get(need[0]) not in need[1] and not (added is not None and v in added):
+                continue
+            return k, v
+        for source in (self.extra, self.added):
+            for k, values in source.items():
+                v = tags.get(k)
+                if not v or v == "no" or (values is not None and v not in values) or self._skipped(k, v):
+                    continue
+                if k == "building" and v in SKIP_BUILDINGS and source is self.extra:
+                    continue
+                if (k, v) in AREA_ONLY and not area and source is self.extra:
+                    continue
+                if k == "man_made" and v == "tower" and tags.get("tower:type") in ("communication", "cooling", "lighting"):
+                    continue  # transmitters named after radio stations, not places to go
+                return k, v
+        return None
+
+
+def osm_filter(raw, kinds, tmpdir, closed=False):
     """A small file of named venue candidates (and the nodes and ways they need)."""
-    keys = BASE_KEYS + (list(EXTRA_KINDS) if extra_kinds else [])
+    keys = kinds.keys()
     names = ["name"]
     if closed:
         keys += [p + k for p in LIFECYCLE for k in keys]
@@ -148,34 +235,19 @@ def osm_filter(raw, extra_kinds, tmpdir, closed=False):
     return step2
 
 
-def kind_of(tags, extra_kinds):
-    boundary = tags.get("boundary")
-    if boundary and boundary not in EXTRA_KINDS["boundary"]:
-        return None  # historic wards, parishes, registration districts: areas, not places to go
-    for k in BASE_KEYS:
-        v = tags.get(k)
-        if v and v not in ("no", "vacant", "disused") and v not in SKIP_VALUES.get(k, ()):
-            return k, v
-    if extra_kinds:
-        for k, values in EXTRA_KINDS.items():
-            v = tags.get(k)
-            if v and v != "no" and (values is None or v in values):
-                if k == "building" and v in ("house", "garage", "shed", "roof", "detached", "residential"):
-                    continue
-                if k == "man_made" and v == "tower" and tags.get("tower:type") in ("communication", "cooling", "lighting"):
-                    continue  # transmitters named after radio stations, not places to go
-                return k, v
-    return None
+def kind_of(tags, extra_kinds=True, area=False):
+    """The kind of a venue with the default settings (for tests and tools)."""
+    return Kinds({"venue_extra_kinds": extra_kinds}).of(tags, area)
 
 
-def closed_kind(tags, extra_kinds):
+def closed_kind(tags, kinds, area=False):
     """(kind, name) of a venue that closed: its kind only behind a lifecycle prefix
     (disused:shop=bakery), its name as name or with the same prefix (was:name)."""
     for p in LIFECYCLE:
         bare = {k[len(p):]: v for k, v in tags.items() if k.startswith(p)}
         if not bare:
             continue
-        kind = kind_of(bare, extra_kinds)  # from the prefixed keys only: a live building=yes stays
+        kind = kinds.of(bare, area)  # from the prefixed keys only: a live building=yes stays
         name = tags.get("name") or bare.get("name")
         if kind and name:
             return kind, name
@@ -188,15 +260,16 @@ def osm_venues(raw, s):
     rows = []
     wkb = osmium.geom.WKBFactory()
     with tempfile.TemporaryDirectory(dir=os.path.join(WORK, "tmp") if os.path.isdir(os.path.join(WORK, "tmp")) else None) as tmp:
-        small = osm_filter(raw, s["venue_extra_kinds"], tmp, s["venue_closed"])
+        kinds = Kinds(s)
+        small = osm_filter(raw, kinds, tmp, s["venue_closed"])
         for o in osmium.FileProcessor(small).with_areas():
             if o.is_way() or o.is_relation():
                 continue  # closed ways and multipolygons come back as areas
             tags = {t.k: t.v for t in o.tags}
             status = None
-            kind = kind_of(tags, s["venue_extra_kinds"]) if "name" in tags else None
+            kind = kinds.of(tags, o.is_area()) if "name" in tags else None
             if not kind and s["venue_closed"]:
-                kind, name = closed_kind(tags, s["venue_extra_kinds"])
+                kind, name = closed_kind(tags, kinds, o.is_area())
                 if kind:
                     tags["name"], status = name, "closed"
             if not kind:
@@ -376,19 +449,26 @@ def merge(c, osm, n0, n1, tmpdir):
                       delim = ',', quote = '"', escape = '"', auto_detect = false)
     """)
     c.execute("DELETE FROM osm_names WHERE ko = ''")
-    # Places inside OSM outlines: distance 0, however large the outline.
-    c.execute("CREATE OR REPLACE TEMP TABLE within_pairs (n BIGINT, i BIGINT)")
+    # Places inside OSM outlines: distance 0, however large the outline. Places near an
+    # outline: their distance to its edge, not to its point (an airport's point can be 1 km
+    # from the Overture copy at its terminal).
+    c.execute("CREATE OR REPLACE TEMP TABLE within_pairs (n BIGINT, i BIGINT, d DOUBLE, inside BOOLEAN)")
     outlined = [i for i, r in enumerate(osm) if r.get("geom") is not None]
     if outlined:
         pts = c.execute(f"SELECT n, lon, lat FROM ovt WHERE n > {n0} AND n <= {n1}").fetchnumpy()
         if len(pts["n"]):
-            tree = shapely.STRtree([osm[i]["geom"] for i in outlined])
-            src, dst = tree.query(shapely.points(pts["lon"], pts["lat"]), predicate="within")
-            pairs = np.column_stack([pts["n"][src], np.asarray(outlined)[dst]])
+            geoms = [osm[i]["geom"] for i in outlined]
+            tree = shapely.STRtree(geoms)
+            points = shapely.points(pts["lon"], pts["lat"])
+            src, dst = tree.query(points, predicate="dwithin", distance=MATCH_M / 111320)
+            # Degrees to metres at the latitude scale: overstates east-west distances, so it errs
+            # towards not matching.
+            dist = shapely.distance(points[src], np.asarray(geoms, dtype=object)[dst]) * 111320
+            pairs = np.column_stack([pts["n"][src], np.asarray(outlined)[dst], dist, dist == 0])
             pfile = os.path.join(tmpdir, "within.csv")
-            np.savetxt(pfile, pairs, fmt="%d", delimiter=",")
-            c.execute(f"INSERT INTO within_pairs SELECT * FROM read_csv('{pfile}', header = false, "
-                      "columns = {'n': 'BIGINT', 'i': 'BIGINT'})")
+            np.savetxt(pfile, pairs, fmt=["%d", "%d", "%.1f", "%d"], delimiter=",")
+            c.execute(f"INSERT INTO within_pairs SELECT n, i, d, inside::BOOLEAN FROM read_csv('{pfile}', header = false, "
+                      "columns = {'n': 'BIGINT', 'i': 'BIGINT', 'd': 'DOUBLE', 'inside': 'INTEGER'})")
     # Candidate pairs, generously; Python decides with similarity().
     cand = c.execute(f"""
         WITH o AS (
@@ -401,7 +481,7 @@ def merge(c, osm, n0, n1, tmpdir):
                    false AS inside
             FROM o JOIN osm_names k USING (cx, cy)
         ), inside AS (
-            SELECT w.n, w.i, k.ko, v.kn, 0.0 AS d, true AS inside
+            SELECT w.n, w.i, k.ko, v.kn, w.d, w.inside
             FROM within_pairs w JOIN osm_names k ON k.i = w.i JOIN ovt v ON v.n = w.n WHERE v.kn <> ''
         )
         SELECT n, i, ko, kn, min(d), bool_or(inside) FROM (
@@ -421,14 +501,16 @@ def merge(c, osm, n0, n1, tmpdir):
         c.execute("CREATE OR REPLACE TEMP TABLE matched (n BIGINT, i BIGINT)")
         c.executemany("INSERT INTO matched VALUES (?, ?)", [(n, i) for n, (_, i) in best.items()])
         fields = ("url", "phone", "email", "brand", "postcode", "locality", "region", "country_code", "confidence")
-        for row in c.execute(f"SELECT m.i, {', '.join('v.' + f for f in fields)}, v.basic "
+        for row in c.execute(f"SELECT m.i, {', '.join('v.' + f for f in fields)}, v.basic, v.uid "
                              "FROM matched m JOIN ovt v USING (n)").fetchall():
             o = osm[row[0]]
             o["source"] = "osm+overture"
-            for f, v in zip(fields, row[1:]):
+            for f, v in zip(fields, row[1:-2]):
                 if v and not o.get(f):
                     o[f] = v
-            o.setdefault("overture_category", row[-1])
+            o.setdefault("overture_category", row[-2])
+            # The Overture id still finds the venue (Overture ids are meant to outlive edits).
+            o.setdefault("aliases", []).append(row[-1])
         c.execute("DELETE FROM ovt WHERE n IN (SELECT n FROM matched)")
     left = c.execute(f"SELECT count(*) FROM ovt WHERE n > {n0} AND n <= {n1}").fetchone()[0]
     log(f"      merged: {len(best):,} Overture places matched OSM venues, {left:,} added ({time.time() - t:.0f}s)")
@@ -520,6 +602,7 @@ DDL = """
         url TEXT, phone TEXT, email TEXT, photo TEXT, wikipedia TEXT, wikidata TEXT, brand TEXT,
         cuisine TEXT, opening_hours TEXT, names TEXT, alt_names TEXT, socials TEXT, extra TEXT,
         confidence REAL, prominence REAL, area REAL, parent TEXT, outline BLOB, status TEXT);
+    CREATE TABLE venue_alias (uid TEXT PRIMARY KEY, id INTEGER NOT NULL) WITHOUT ROWID;
     CREATE VIRTUAL TABLE venue_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
     CREATE VIRTUAL TABLE venue_fts USING fts5(name, alt_names, content='venue', content_rowid='id',
                                               tokenize='unicode61 remove_diacritics 2');
@@ -548,7 +631,11 @@ class Writer:
         vals = [json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v
                 for v in (r.get(k) for k in COLUMNS)]
         self.cur.execute(self.sql, vals)
-        self.cur.execute("INSERT INTO venue_rtree VALUES (?, ?, ?, ?, ?)", (self.cur.lastrowid, x0, x1, y0, y1))
+        vid = self.cur.lastrowid
+        self.cur.execute("INSERT INTO venue_rtree VALUES (?, ?, ?, ?, ?)", (vid, x0, x1, y0, y1))
+        for alias in r.get("aliases") or ():
+            if alias not in self.seen:
+                self.cur.execute("INSERT OR IGNORE INTO venue_alias VALUES (?, ?)", (alias, vid))
 
     def close(self, meta):
         db = self.db
@@ -653,7 +740,8 @@ def make_venues(extracts, out, settings, pipeline_version=None):
             "generator_version": pipeline_version or "", "overture_release": release or "",
             "regions": [u for _, u in extracts],
             "features": {k: s[k] for k in ("venue_sources", "venue_outlines", "venue_hours", "venue_extra_kinds",
-                                           "venue_ranking", "venue_details", "venue_closed")},
+                                           "venue_ranking", "venue_details", "venue_closed", "venue_tags",
+                                           "venue_skip_tags")},
             "attribution": "© OpenStreetMap contributors (ODbL)" + ("; Overture Maps Foundation (CDLA-Permissive-2.0)"
                                                                   if release else "")}
     n = w.close(meta)
@@ -671,8 +759,11 @@ def main():
     for f in ("outlines", "hours", "extra-kinds", "ranking", "details"):
         ap.add_argument(f"--no-{f}", action="store_true")
     ap.add_argument("--closed", action="store_true", help="also closed venues (venue_closed)")
+    ap.add_argument("--tag", action="append", default=[], help="also venues with this key or key=value (venue_tags)")
+    ap.add_argument("--skip-tag", action="append", default=[], help="not venues with this key or key=value (venue_skip_tags)")
     args = ap.parse_args()
-    settings = {"venue_sources": args.sources.split(","), "venue_closed": args.closed}
+    settings = {"venue_sources": args.sources.split(","), "venue_closed": args.closed,
+                "venue_tags": args.tag, "venue_skip_tags": args.skip_tag}
     for f in ("outlines", "hours", "extra-kinds", "ranking", "details"):
         settings["venue_" + f.replace("-", "_")] = not getattr(args, "no_" + f.replace("-", "_"))
     make_venues(list(zip(args.extract, args.url)), args.out, settings)

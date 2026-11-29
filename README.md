@@ -145,15 +145,17 @@ With `venues = true`, `prepare` also writes `venues/venues.sqlite` in the server
 
 Sources:
 
-- **OpenStreetMap:** named objects with `amenity`, `shop`, `tourism`, `leisure`, `craft`, `office` or `historic` (the keys Simple Location's Overpass provider asks for), minus street furniture (benches, ATMs, post boxes, toilets...). Areas keep their outlines. Read from the unfiltered extract.
-- **Overture Maps places:** only in the categories people visit (food and drink, shopping, lodging, travel, sports, culture, entertainment, education, community, geographic features, personal services, hospitals), not business services or outpatient medical care, with confidence of at least 0.7, not marked closed, and with a website or phone number (places with neither are mostly pages users made: an artwork, or a museum again under a visitor's name for it). A place with a similar name to an OSM venue within 100 m, or inside its outline, isn't added; it fills that venue's missing website, phone, address and so on. Places named in a script the extract's OSM names barely use (Japanese names in Berlin) are left out.
+- **OpenStreetMap:** named objects with `amenity`, `shop`, `tourism`, `leisure`, `craft`, `office` or `historic` (the keys Simple Location's Overpass provider asks for), minus street furniture (benches, ATMs, post boxes, toilets, information boards, plaques and Stolpersteine). Memorials are kept when they are war memorials, statues, monuments, sculptures or obelisks, or have Wikidata, or are areas; tourist information only for offices and visitor centres. Areas keep their outlines. Read from the unfiltered extract.
+- **Overture Maps places:** only in the categories people visit (food and drink, shopping, lodging, travel, sports, culture, entertainment, education, community, geographic features, personal services, hospitals), not business services or outpatient medical care, with confidence of at least 0.7, not marked closed, and with a website or phone number (places with neither are mostly pages users made: an artwork, or a museum again under a visitor's name for it). A place with a similar name to an OSM venue within 100 m of its point or outline, or inside its outline, isn't added; it fills that venue's missing website, phone, address and so on, and its Overture id is kept as an alias of the venue. Places named in a script the extract's OSM names barely use (Japanese names in Berlin) are left out.
 
 | Setting | Default | |
 |---|---|---|
 | `venue_sources` | `["osm", "overture"]` | |
 | `venue_outlines` | `true` | area outlines, and each venue's parent: the smallest venue containing it (a shop in a mall, the mall in a park) |
 | `venue_hours` | `true` | opening hours, so Thereabouts can rank venues closed at a post's time lower |
-| `venue_extra_kinds` | `true` | also airports, stations, peaks, beaches, waterfalls, squares, national parks, lighthouses and named buildings |
+| `venue_extra_kinds` | `true` | also airports, stations, peaks, beaches, waterfalls, squares (`place=square`, pedestrian areas), national parks, lighthouses, rides and animal enclosures (`attraction=*`), trailheads, cemeteries and named buildings |
+| `venue_tags` | `[]` | more kinds of OSM venue: `"key"` or `"key=value"`, e.g. `["healthcare", "highway=rest_area", "amenity=atm"]` (this also brings back street furniture that is left out by default) |
+| `venue_skip_tags` | `[]` | kinds to leave out: `["craft", "shop=kiosk", "building"]` |
 | `venue_ranking` | `true` | a prominence score (Wikidata, website, size, Overture confidence) |
 | `venue_details` | `true` | Wikidata, brand, operator, cuisine, socials, email, names in `venue_languages` and the country's official languages, alternate names |
 | `venue_languages` | `["en"]` | name languages to keep besides the local ones; `["all"]` keeps every language |
@@ -161,6 +163,8 @@ Sources:
 | `venue_overture_categories` | the list above | top levels of Overture's taxonomy to take places from |
 | `venue_overture_require_contact` | `true` | only Overture places with a website or phone number |
 | `venue_closed` | `false` | also closed venues, for looking up places from the past (see below) |
+
+**Kinds left out by default**, from counting the named objects the filter doesn't take in Berlin, Greater London, Florida and SoCal: bus and tram stops (`public_transport=platform`, tens of thousands), place nodes and islands (the geocoder's business), residential and industrial land use, water, woods and wetlands, `healthcare=*` without an amenity tag (mostly physiotherapists and therapists' practices, as in Overture's default), climbing crags (`sport=climbing`), plaques and Stolpersteine, information boards, guideposts and maps, ATMs and vending machines. Add any of them with `venue_tags`.
 
 **Closed venues** (`venue_closed = true`): OSM venues whose kind is only behind a lifecycle prefix (`disused:shop=bakery`, `was:amenity=cafe`, `abandoned:*`), named by `name` or the prefixed name, and Overture places marked permanently or temporarily closed (in the same categories and with a website or phone, but without the confidence threshold, since closing lowers it). They are stored with `status` `closed` or `temporarily_closed`, and Thereabouts leaves them out unless a request asks for them (`closed=1`). A closed place only merges with a closed one: an open café with the same name is a successor, not the same venue. In Berlin it adds about 4,900 venues (4%). The data only knows what OSM and Overture still record: a place deleted from OSM, or dropped by Overture, is gone.
 
