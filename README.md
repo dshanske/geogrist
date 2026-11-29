@@ -83,6 +83,8 @@ Several servers work too. `examples/home-and-travel.toml` has a "home" server fo
 | `address_exclude_licenses` | `[]` | drop source records with these licenses, e.g. `["LicenseRef-Proprietary"]` |
 | `addr_place` | `true` | index OSM addresses that have `addr:place` but no street |
 | `address_city` | `"none"` | `"source"` gives imported addresses the source's postal city |
+| `name_language` | unset | an OSM language code (`"en"`): countries, regions, cities and other places are indexed with `name:<language>` where they have it, so answers don't come in the local script (below) |
+| `name_language_streets` | `false` | translate street names too |
 | `venues` | `false` | also write a venue database for [Thereabouts](https://github.com/dshanske/thereabouts) (below) |
 | `street_level`, `admin_level`, `all_roads` | | passed to build-index; give the server the same levels |
 
@@ -110,6 +112,10 @@ services:
 ```
 
 For scheduled refreshes, `prepare --rebuilt-exit-code 3` exits with 3 when it rebuilt something, so a scheduled job (a systemd timer or cron) can restart the geocoder only then. `status` shows what each index was built from, and whether the config changed since. The pipeline image includes traccar-geocoder's `build-index` (`--build-arg GEOCODER_VERSION=...`, matching the server image). Without Docker or `build-index`, `prepare` writes `pbf/` and removes the index, and the geocoder image builds it on start.
+
+## Names in one language
+
+traccar-geocoder indexes only the `name` tag, so it answers in the local language and script: in Sofia, `София` and `София-град`. It can't choose a language per request, so the language is chosen per server, when the index is built. With `name_language = "en"`, the filtered extract is copied with `name:en` as the name of every boundary (`boundary=administrative`, `boundary=place`) and place (`place=*`) that has one. Run before the boundaries stage, so the country and state boundaries it completes take those names too. Sofia then answers `Sofia`, `Sofia-City`. Places without a translation (often small villages) keep their local name. Street names stay local, as on signs and in postal addresses, unless `name_language_streets = true`. Only the objects that change are rewritten (with `osmium apply-changes`), so it takes seconds; the copy is cached in `work/names/`. By hand: `tools/names.py EXTRACT.osm.pbf en`.
 
 ## The boundaries stage
 
@@ -163,6 +169,9 @@ Sources:
 | `venue_overture_categories` | the list above | top levels of Overture's taxonomy to take places from |
 | `venue_overture_require_contact` | `true` | only Overture places with a website or phone number |
 | `venue_closed` | `false` | also closed venues, for looking up places from the past (see below) |
+| `venue_addresses` | `true` | give a venue without a street the address of the nearest address point within 30 m (from the files the index is built from: OSM, NAD and Overture addresses), except areas over 5,000 m² and parks, peaks, squares and the like. In Berlin this cut venues without a street from 26% to 8%. |
+
+Venues without a country code (most OSM venues) take the country of the venues around them (within about 2 km, when 90% of them agree; border towns are left without), so clients can format their addresses. Overture's categories are mapped to OSM-style ones (`amenity=pharmacy`, `shop=car_repair`); in Berlin 2% of venues are left with an Overture-only category, from 26%. An Overture place inside a large OSM venue of the same kind (an airport, theme park, zoo, stadium, university, golf course or aquarium) is merged into it whatever its name.
 
 **Kinds left out by default**, from counting the named objects the filter doesn't take in Berlin, Greater London, Florida and SoCal: bus and tram stops (`public_transport=platform`, tens of thousands), place nodes and islands (the geocoder's business), residential and industrial land use, water, woods and wetlands, `healthcare=*` without an amenity tag (mostly physiotherapists and therapists' practices, as in Overture's default), climbing crags (`sport=climbing`), plaques and Stolpersteine, information boards, guideposts and maps, ATMs and vending machines. Add any of them with `venue_tags`.
 

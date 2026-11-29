@@ -21,6 +21,10 @@ case "${1:-help}" in
 		shift
 		exec python /app/tools/venues.py "$@"
 		;;
+	names)
+		shift
+		exec python /app/tools/names.py "$@"
+		;;
 	help | -h | --help)
 		echo "Usage: docker run ... IMAGE COMMAND [options]"
 		echo
@@ -31,6 +35,7 @@ case "${1:-help}" in
 		echo "  testpoints   build test points with known answers"
 		echo "  evaluate     score a geocoder server against test points; compare runs"
 		echo "  venues       build a venue database for Thereabouts by hand (prepare does it with venues = true)"
+		echo "  names        copy an extract with place names in one language (prepare does it with name_language)"
 		;;
 	*)
 		exec "$@"

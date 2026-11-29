@@ -128,9 +128,66 @@ OVERTURE_TO_OSM = {
     "bank": ("amenity", "bank"), "hair_salon": ("shop", "hairdresser"), "beauty_salon": ("shop", "beauty"),
     "spa": ("leisure", "spa"), "car_wash": ("amenity", "car_wash"), "parking": ("amenity", "parking"),
 }
+# Broader Overture categories (the most common ones left unmapped in a US build: 99% of them).
+OVERTURE_TO_OSM.update({
+    "personal_or_beauty_service": ("shop", "beauty"), "automotive_service": ("shop", "car_repair"),
+    "vehicle_service": ("shop", "car_repair"), "hardware_home_and_garden_store": ("shop", "doityourself"),
+    "wellness_service": ("shop", "massage"), "food_and_beverage_store": ("shop", "convenience"),
+    "social_or_community_service": ("amenity", "social_facility"), "food_bank": ("amenity", "social_facility"),
+    "sport_or_fitness_facility": ("leisure", "sports_centre"), "sports_and_recreation": ("leisure", "sports_centre"),
+    "sport_or_recreation_club": ("leisure", "sports_centre"), "fitness_studio": ("leisure", "fitness_centre"),
+    "animal_or_pet_service": ("shop", "pet_grooming"), "animal_and_pet_store": ("shop", "pet"),
+    "auto_dealer": ("shop", "car"), "vehicle_dealer": ("shop", "car"), "vehicle_parts_store": ("shop", "car_parts"),
+    "electronics_store": ("shop", "electronics"), "flowers_and_gifts_store": ("shop", "gift"),
+    "specialty_store": ("shop", "yes"), "shopping": ("shop", "yes"), "discount_store": ("shop", "variety_store"),
+    "second_hand_store": ("shop", "second_hand"), "sporting_goods_store": ("shop", "sports"),
+    "arts_crafts_and_hobby_store": ("shop", "craft"), "books_music_and_video_store": ("shop", "books"),
+    "personal_care_and_beauty_store": ("shop", "cosmetics"), "warehouse_club_store": ("shop", "wholesale"),
+    "office_supply_store": ("shop", "stationery"), "department_store": ("shop", "department_store"),
+    "musical_instrument_and_pro_audio_store": ("shop", "musical_instrument"), "toys_and_games_store": ("shop", "toys"),
+    "recreational_equipment_rental": ("shop", "rental"), "psychic_advising": ("shop", "psychic"),
+    "travel_service": ("shop", "travel_agency"), "pharmacy_and_drug_store": ("amenity", "pharmacy"),
+    "government_office": ("office", "government"), "government_department": ("office", "government"),
+    "community_and_government": ("office", "government"), "civic_organization": ("office", "association"),
+    "youth_organization": ("office", "association"), "sport_league": ("office", "association"),
+    "labor_union": ("office", "union"), "political_organization": ("office", "political_party"),
+    "research_institute": ("office", "research"), "public_utility": ("office", "energy_supplier"),
+    "electric_utility_provider": ("office", "energy_supplier"), "water_utility_provider": ("office", "water_utility"),
+    "tutoring_service": ("office", "educational_institution"),
+    "specialty_school": ("amenity", "school"), "place_of_learning": ("amenity", "school"),
+    "education": ("amenity", "school"), "educational_service": ("amenity", "school"),
+    "educational_facility": ("amenity", "school"), "elementary_school": ("amenity", "school"),
+    "middle_school": ("amenity", "school"), "high_school": ("amenity", "school"),
+    "preschool": ("amenity", "kindergarten"), "campus_building": ("amenity", "university"),
+    "religious_organization": ("amenity", "place_of_worship"), "jewish_place_of_worship": ("amenity", "place_of_worship"),
+    "muslim_place_of_worship": ("amenity", "place_of_worship"),
+    "lodging": ("tourism", "hotel"), "private_lodging": ("tourism", "guest_house"), "resort": ("leisure", "resort"),
+    "rv_park": ("tourism", "caravan_site"), "fire_station": ("amenity", "fire_station"),
+    "police_station": ("amenity", "police"), "courthouse": ("amenity", "courthouse"),
+    "arts_and_entertainment": ("amenity", "arts_centre"), "arts_and_crafts_space": ("amenity", "arts_centre"),
+    "farmers_market": ("amenity", "marketplace"), "smoothie_juice_bar": ("amenity", "cafe"),
+    "non_alcoholic_beverage_venue": ("amenity", "cafe"), "food_truck_stand": ("amenity", "fast_food"),
+    "music_venue": ("amenity", "music_venue"), "event_venue": ("amenity", "events_venue"),
+    "fairgrounds": ("amenity", "events_venue"), "performing_arts_venue": ("amenity", "theatre"),
+    "theatre_venue": ("amenity", "theatre"), "taxi_or_ride_share_service": ("amenity", "taxi"),
+    "fueling_station": ("amenity", "fuel"), "community_center": ("amenity", "community_centre"),
+    "social_club": ("amenity", "social_centre"), "lounge": ("amenity", "bar"), "dance_club": ("amenity", "nightclub"),
+    "emergency_or_urgent_care_facility": ("amenity", "clinic"), "urgent_care_clinic": ("amenity", "clinic"),
+    "emergency_department": ("amenity", "hospital"), "swimming_pool": ("leisure", "swimming_pool"),
+    "marina": ("leisure", "marina"), "sport_field": ("leisure", "pitch"), "sport_court": ("leisure", "pitch"),
+    "stadium_arena": ("leisure", "stadium"), "skate_park": ("leisure", "pitch"), "dog_park": ("leisure", "dog_park"),
+    "nature_reserve": ("leisure", "nature_reserve"), "arcade": ("leisure", "amusement_arcade"),
+    "gaming_venue": ("leisure", "amusement_arcade"), "amusement_park": ("tourism", "theme_park"),
+    "brewery": ("craft", "brewery"), "winery": ("craft", "winery"), "lake": ("natural", "water"),
+    "bridge": ("man_made", "bridge"), "military_site": ("landuse", "military"),
+    "recreational_trail_or_path": ("highway", "path"),
+})
 SOCIAL_KEYS = ("contact:facebook", "contact:instagram", "contact:twitter", "contact:mastodon",
                "contact:youtube", "contact:tiktok", "facebook", "instagram", "twitter")
 OUTLINE_SIMPLIFY = 0.00002  # degrees (~2 m)
+# Large venues of which an outline holds one: a place of the same kind inside is the venue.
+BIG_KINDS = {("aeroway", "aerodrome"), ("tourism", "theme_park"), ("tourism", "zoo"), ("leisure", "stadium"),
+             ("amenity", "university"), ("leisure", "golf_course"), ("tourism", "aquarium")}
 MATCH_M = 100           # an Overture place within this distance with a similar name is the same venue
 CELL = 0.001            # degrees, for near lookups
 
@@ -139,7 +196,7 @@ def settings_defaults(settings):
     d = {"venue_sources": ["osm", "overture"], "venue_outlines": True, "venue_hours": True,
          "venue_extra_kinds": True, "venue_ranking": True, "venue_details": True,
          "venue_min_confidence": 0.7, "venue_overture_require_contact": True, "venue_overture_categories": DEFAULT_OVERTURE_CATEGORIES,
-         "venue_languages": ["en"], "venue_closed": False, "venue_tags": [], "venue_skip_tags": []}
+         "venue_languages": ["en"], "venue_closed": False, "venue_addresses": True, "venue_tags": [], "venue_skip_tags": []}
     d.update({k: v for k, v in settings.items() if k.startswith("venue_") and v is not None})
     return d
 
@@ -497,6 +554,16 @@ def merge(c, osm, n0, n1, tmpdir):
         if similarity(ko, kn, SequenceMatcher) >= (0.9 if inside else 0.8):
             if n not in best or d < best[n][0]:
                 best[n] = (d, i)
+    # Inside a large venue of one kind (an airport, a theme park), a place of the same kind
+    # is that venue, whatever it's called: "Sofia Vasil Levski Airport (SOF)" in the
+    # outline of "Летище „Васил Левски“ - София".
+    for n, i, basic in c.execute(f"""SELECT w.n, w.i, v.basic FROM within_pairs w JOIN ovt v ON v.n = w.n
+                                     WHERE w.inside AND v.n > {n0} AND v.n <= {n1}""").fetchall():
+        o = osm[i]
+        if (n not in best and (o["category_key"], o["category"]) in BIG_KINDS
+                and OVERTURE_TO_OSM.get(basic or "") == (o["category_key"], o["category"])
+                and (n in closed_n) == bool(o.get("status"))):
+            best[n] = (0.0, i)
     if best:
         c.execute("CREATE OR REPLACE TEMP TABLE matched (n BIGINT, i BIGINT)")
         c.executemany("INSERT INTO matched VALUES (?, ?)", [(n, i) for n, (_, i) in best.items()])
@@ -583,6 +650,112 @@ def prominence(r):
     return round(min(score, 1.0), 3)
 
 
+# --- Addresses for venues without one --------------------------------------------------
+
+ADDRESS_M = 30          # the nearest address point within this distance is the venue's
+ADDRESS_CELL = 0.0005   # degrees, for the lookup grid
+ADDRESS_MAX_AREA = 5000  # m²: larger venues don't get a neighbour's address
+NO_ADDRESS_KEYS = {"natural", "waterway", "highway", "landuse", "boundary", "place", "man_made", "attraction"}
+
+
+def address_points(files, cells, tmpdir):
+    """{cell: [(lon, lat, number, street, city, postcode)]} of the address points in the
+    files (nodes, and ways at the mean of their nodes) that fall in the wanted cells."""
+    found = {}
+    for i, path in enumerate(files):
+        small = os.path.join(tmpdir, f"addr{i}.osm.pbf")
+        subprocess.run(["osmium", "tags-filter", "--overwrite", "-o", small, path, "nw/addr:housenumber"],
+                       check=True, stdout=subprocess.DEVNULL)
+        for o in osmium.FileProcessor(small).with_locations():
+            if o.is_relation():
+                continue
+            tags = o.tags
+            if "addr:housenumber" not in tags or "addr:street" not in tags:
+                continue
+            if o.is_node():
+                if not o.location.valid():
+                    continue
+                lon, lat = o.location.lon, o.location.lat
+            else:
+                pts = [(n.lon, n.lat) for n in o.nodes if n.location.valid()]
+                if not pts:
+                    continue
+                lon, lat = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+            cell = (math.floor(lon / ADDRESS_CELL), math.floor(lat / ADDRESS_CELL))
+            if cell in cells:
+                found.setdefault(cell, []).append((lon, lat, tags["addr:housenumber"], tags["addr:street"],
+                                                   tags.get("addr:city"), tags.get("addr:postcode")))
+        os.remove(small)
+    return found
+
+
+def nearest_addresses(targets, files, tmpdir):
+    """{key: address dict} for targets {key: (lon, lat)}: the nearest address point within
+    ADDRESS_M."""
+    t = time.time()
+    cells = set()
+    for lon, lat in targets.values():
+        cx, cy = math.floor(lon / ADDRESS_CELL), math.floor(lat / ADDRESS_CELL)
+        cells.update((cx + dx, cy + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1))
+    points = address_points(files, cells, tmpdir)
+    out = {}
+    for key, (lon, lat) in targets.items():
+        cx, cy = math.floor(lon / ADDRESS_CELL), math.floor(lat / ADDRESS_CELL)
+        k = math.cos(math.radians(lat))
+        best, best_d = None, ADDRESS_M
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for p in points.get((cx + dx, cy + dy), ()):
+                    d = 111320 * math.hypot((p[0] - lon) * k, p[1] - lat)
+                    if d <= best_d:
+                        best, best_d = p, d
+        if best:
+            out[key] = {"street_number": best[2], "street": best[3], "locality": best[4], "postcode": best[5]}
+    log(f"      addresses: {len(out):,} of {len(targets):,} venues without a street got the nearest address"
+        f" ({time.time() - t:.0f}s)")
+    return out
+
+
+COUNTRY_CELL = 0.02     # degrees (~2 km): venues without a country take their area's
+
+
+def country_cells(c, osm):
+    """{cell: country code} of cells of COUNTRY_CELL where at least 90% of the venues that
+    have a country have the same one. Border towns (Lifford and Strabane) are left out."""
+    from collections import Counter
+    counts = {}
+    for r in osm:
+        if r.get("country_code"):
+            key = (math.floor(r["lon"] / COUNTRY_CELL), math.floor(r["lat"] / COUNTRY_CELL))
+            counts.setdefault(key, Counter())[r["country_code"]] += 1
+    for x, y, cc, n in c.execute(f"""SELECT floor(lon / {COUNTRY_CELL})::BIGINT, floor(lat / {COUNTRY_CELL})::BIGINT,
+                                     country_code, count(*) FROM ovt WHERE country_code IS NOT NULL
+                                     AND length(country_code) = 2 GROUP BY 1, 2, 3""").fetchall():
+        counts.setdefault((x, y), Counter())[cc] += n
+    out = {}
+    for k, v in counts.items():
+        cc, n = v.most_common(1)[0]
+        out[k] = cc if n >= 0.9 * sum(v.values()) else None
+    return out
+
+
+def country_of(cells, lon, lat):
+    """The cell's country; for a cell without venues that have one, the neighbours' when
+    they all agree."""
+    x, y = math.floor(lon / COUNTRY_CELL), math.floor(lat / COUNTRY_CELL)
+    if (x, y) in cells:
+        return cells[(x, y)]
+    near = {cells[(x + dx, y + dy)] for dx in (-1, 0, 1) for dy in (-1, 0, 1) if (x + dx, y + dy) in cells}
+    return near.pop() if len(near) == 1 else None
+
+
+def fill_address(r, a):
+    if a and not r.get("street"):
+        for k, v in a.items():
+            if v and not r.get(k):
+                r[k] = v
+
+
 # --- Writing --------------------------------------------------------------------------------
 
 COLUMNS = ["uid", "source", "name", "category_key", "category", "overture_category", "lat", "lon",
@@ -652,7 +825,7 @@ class Writer:
         return len(self.seen)
 
 
-def overture_rows(c, s, langs, parent_of):
+def overture_rows(c, s, langs, parent_of, address_of=None, countries=None):
     """The Overture places left in ovt, as venue dicts, in batches."""
     cur = c.execute("SELECT * FROM ovt ORDER BY n")
     cols = [d[0] for d in cur.description]
@@ -676,13 +849,19 @@ def overture_rows(c, s, langs, parent_of):
                           "names": keep_names(json.loads(v["names"]) if v["names"] else None, langs),
                           "socials": {f"link{i}": u for i, u in enumerate(socials)} if socials else None,
                           "extra": {"brand:wikidata": v["brand_wikidata"]} if v["brand_wikidata"] else None})
+            if address_of:
+                fill_address(r, address_of.get(v["n"]))
+            if countries and not r["country_code"]:
+                r["country_code"] = country_of(countries, r["lon"], r["lat"])
             if s["venue_ranking"]:
                 r["prominence"] = prominence(r)
             yield r
 
 
-def make_venues(extracts, out, settings, pipeline_version=None):
-    """extracts: [(raw_path, url)]. Writes out (via out.new); returns the venue count."""
+def make_venues(extracts, out, settings, pipeline_version=None, address_files=None):
+    """extracts: [(raw_path, url)]. address_files: .osm.pbf files with address points (the
+    index's inputs), for venues without an address. Writes out (via out.new); returns the
+    venue count."""
     s = settings_defaults(settings)
     t0 = time.time()
     log(f"    venues ({os.path.basename(out)}):")
@@ -725,6 +904,32 @@ def make_venues(extracts, out, settings, pipeline_version=None):
         for r in osm:
             r["geom"] = None
 
+    address_of = {}
+    if s["venue_addresses"] and address_files:
+        # Not for large areas or kinds of place without a street address: a park or a peak
+        # beside a house isn't at the house's address.
+        targets = {("o", i): (r["lon"], r["lat"]) for i, r in enumerate(osm)
+                   if not r.get("street") and (r.get("area") or 0) <= ADDRESS_MAX_AREA
+                   and r["category_key"] not in NO_ADDRESS_KEYS}
+        pts = c.execute("SELECT n, lon, lat, basic FROM ovt WHERE street IS NULL").fetchall()
+        targets.update({("v", n): (lon, lat) for n, lon, lat, basic in pts
+                        if OVERTURE_TO_OSM.get(basic or "", ("",))[0] not in NO_ADDRESS_KEYS | {"leisure"}
+                        or basic in ("gym", "fitness_studio", "sport_or_fitness_facility")})
+        with tempfile.TemporaryDirectory(dir=tmproot) as tmp:
+            found = nearest_addresses(targets, address_files, tmp)
+        for (kind, k), a in found.items():
+            if kind == "o":
+                fill_address(osm[k], a)
+            else:
+                address_of[k] = a
+
+    # A country for venues without one (most OSM venues), so clients can format addresses:
+    # the most common one among the venues within about 2 km.
+    countries = country_cells(c, osm)
+    for r in osm:
+        if not r.get("country_code"):
+            r["country_code"] = country_of(countries, r["lon"], r["lat"])
+
     w = Writer(out)
     for r in osm:
         r["names"] = keep_names(r.get("names"), langs)
@@ -734,13 +939,13 @@ def make_venues(extracts, out, settings, pipeline_version=None):
             r.pop("confidence", None)
         w.add(r)
     del osm
-    for r in overture_rows(c, s, langs, parent_of):
+    for r in overture_rows(c, s, langs, parent_of, address_of, countries):
         w.add(r)
     meta = {"built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "generator": "geogrist",
             "generator_version": pipeline_version or "", "overture_release": release or "",
             "regions": [u for _, u in extracts],
             "features": {k: s[k] for k in ("venue_sources", "venue_outlines", "venue_hours", "venue_extra_kinds",
-                                           "venue_ranking", "venue_details", "venue_closed", "venue_tags",
+                                           "venue_ranking", "venue_details", "venue_closed", "venue_addresses", "venue_tags",
                                            "venue_skip_tags")},
             "attribution": "© OpenStreetMap contributors (ODbL)" + ("; Overture Maps Foundation (CDLA-Permissive-2.0)"
                                                                   if release else "")}
@@ -759,6 +964,8 @@ def main():
     for f in ("outlines", "hours", "extra-kinds", "ranking", "details"):
         ap.add_argument(f"--no-{f}", action="store_true")
     ap.add_argument("--closed", action="store_true", help="also closed venues (venue_closed)")
+    ap.add_argument("--addresses", action="append", default=[],
+                    help=".osm.pbf with address points for venues without one (e.g. the index's inputs)")
     ap.add_argument("--tag", action="append", default=[], help="also venues with this key or key=value (venue_tags)")
     ap.add_argument("--skip-tag", action="append", default=[], help="not venues with this key or key=value (venue_skip_tags)")
     args = ap.parse_args()
@@ -766,7 +973,7 @@ def main():
                 "venue_tags": args.tag, "venue_skip_tags": args.skip_tag}
     for f in ("outlines", "hours", "extra-kinds", "ranking", "details"):
         settings["venue_" + f.replace("-", "_")] = not getattr(args, "no_" + f.replace("-", "_"))
-    make_venues(list(zip(args.extract, args.url)), args.out, settings)
+    make_venues(list(zip(args.extract, args.url)), args.out, settings, address_files=args.addresses)
 
 
 if __name__ == "__main__":
