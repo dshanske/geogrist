@@ -468,6 +468,28 @@ NORM_SQL = r"""CREATE OR REPLACE MACRO norm_name(s) AS trim(regexp_replace(regex
     '\b(the|of|and|inc|llc|ltd|co)\b', ' ', 'g'), '\s+', ' ', 'g'))"""
 
 
+GENERIC_WORDS = {"airport", "international", "intl", "regional", "terminal", "gate", "park", "theme",
+                 "stadium", "arena", "university", "college", "campus", "zoo", "aquarium", "golf", "club",
+                 "course", "the", "and", "airways", "airlines", "aeropuerto", "aeroporto", "flughafen"}
+
+
+def shares_words(kn, o):
+    """Whether a distinctive word of the Overture name (kn, normalized; at least 4 letters,
+    not a word like "airport" or "gate") appears in one of the OSM venue's names, compared
+    without spaces: "Flughafen Orlando" and "Orlando International Airport", "Aeropuerto
+    de Fortlauderdale" and "Fort Lauderdale-Hollywood International Airport". Not "Gate
+    C34", "Air Canada" or "Galaxy's Edge"."""
+    import re
+    words = {w for w in re.findall(r"\w+", (kn or "").lower()) if len(w) >= 4 and w not in GENERIC_WORDS}
+    if not words:
+        return False
+    for v in {o["name"], *(o.get("names") or {}).values(), *(o.get("alt_names") or [])}:
+        flat = re.sub(r"\W+", "", (v or "").lower())
+        if any(w in flat for w in words):
+            return True
+    return False
+
+
 def merge(c, osm, n0, n1, tmpdir):
     """Match the Overture places n0 < n <= n1 against the OSM venues: a similar name within
     100 m, or inside the venue's outline with a closer name. Matches fill the OSM venue's
@@ -555,14 +577,23 @@ def merge(c, osm, n0, n1, tmpdir):
             if n not in best or d < best[n][0]:
                 best[n] = (d, i)
     # Inside a large venue of one kind (an airport, a theme park), a place of the same kind
-    # is that venue, whatever it's called: "Sofia Vasil Levski Airport (SOF)" in the
-    # outline of "Летище „Васил Левски“ - София".
-    for n, i, basic in c.execute(f"""SELECT w.n, w.i, v.basic FROM within_pairs w JOIN ovt v ON v.n = w.n
-                                     WHERE w.inside AND v.n > {n0} AND v.n <= {n1}""").fetchall():
+    # sharing a distinctive word with one of the venue's names is that venue: "Sofia Vasil
+    # Levski Airport (SOF)" in the outline of "Летище „Васил Левски“ - София" (name:en
+    # "Sofia Airport"). Not "Gate C34" or "Galaxy's Edge", which Overture also files as an
+    # airport or a theme park.
+    # Only the smallest such venue around the place: a park inside a resort mapped as a
+    # theme park too (Hollywood Studios in Walt Disney World) is compared with the park.
+    smallest = {}
+    for n, i, basic, kn in c.execute(f"""SELECT w.n, w.i, v.basic, v.kn FROM within_pairs w JOIN ovt v ON v.n = w.n
+                                         WHERE w.inside AND v.n > {n0} AND v.n <= {n1}""").fetchall():
         o = osm[i]
         if (n not in best and (o["category_key"], o["category"]) in BIG_KINDS
-                and OVERTURE_TO_OSM.get(basic or "") == (o["category_key"], o["category"])
-                and (n in closed_n) == bool(o.get("status"))):
+                and OVERTURE_TO_OSM.get(basic or "") == (o["category_key"], o["category"])):
+            a = area_m2(o["geom"], o["lat"])
+            if n not in smallest or a < smallest[n][0]:
+                smallest[n] = (a, i, kn)
+    for n, (_, i, kn) in smallest.items():
+        if (n in closed_n) == bool(osm[i].get("status")) and shares_words(kn, osm[i]):
             best[n] = (0.0, i)
     if best:
         c.execute("CREATE OR REPLACE TEMP TABLE matched (n BIGINT, i BIGINT)")

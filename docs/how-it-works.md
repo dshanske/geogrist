@@ -141,7 +141,7 @@ Places named in a script that under 1% of the extract's OSM names use (Japanese 
 
 - **a similar name within 100 m** of the OSM venue's point or outline. "Similar" means the shorter name (at least 4 characters) starts the longer, or difflib's ratio is at least 0.8 over any of the OSM venue's names (all languages and alternate names);
 - **inside the OSM outline with a closer name** (ratio 0.9);
-- **the same kind inside a large OSM venue:** an airport, theme park, zoo, stadium, university, golf course or aquarium, whatever its name.
+- **the same kind inside a large OSM venue** (an airport, theme park, zoo, stadium, university, golf course or aquarium; the smallest one around it), when a distinctive word of its name appears in one of the venue's names. That merges "Flughafen Orlando" into Orlando International Airport and "Sofia Vasil Levski Airport" into the airport named in Bulgarian, but not "Gate C34" or "Galaxy's Edge", which Overture also files as an airport or a theme park.
 
 An open place only merges with an open one, and a closed one with a closed one. The match fills the OSM venue's missing website, phone, email, brand, address parts and confidence, and the Overture ID is kept as an alias (`venue_alias`).
 
