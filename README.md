@@ -221,6 +221,31 @@ Each field (country code, state, county, city, road, house number) is scored as 
 
 `tests/cases.csv` lists known problem points (border cells, enclaves, New York boroughs, Berlin), reported pass or fail on every run.
 
+## Storage and memory (benchmark)
+
+Rough figures for planning, scaled from a deployment measured in November 2026, so expect ±30%. That deployment had two servers: US Northeast plus Florida (2.5 GB of extracts, with NAD, TIGER and ZIP areas), and six European, Middle Eastern and Californian extracts (1.6 GB). Extract sizes are Geofabrik's and the planet's at the time. Overture counts are from release 2026-11-18, with the default venue filter. Measured ratios, per GB of extract:
+
+| | Per GB of extract | |
+|---|---|---|
+| Downloaded extract | 1 GB | `work/raw/` |
+| Filtered copy | 0.5 GB | `work/filtered/` |
+| Overture caches (places, addresses) and stage caches | 1.2 GB | `work/cache/` |
+| Copy the index is built from | 0.45–0.55 GB | `<data_dir>/pbf/` |
+| Geocoder index | 0.4 GB (0.7 GB for US extracts, with NAD and TIGER) | `<data_dir>/index/`, twice while a new one is built |
+| Venue database (`venues = true`) | 0.4 GB, about 0.5 KB per venue | `<data_dir>/venues/` |
+
+US-only data, once: NAD 1.7 GB (the 8.5 GB download is deleted after conversion) and TIGER 1.4 GB.
+
+| | Extract | Work folder | Data folder (index, pbf, venues) | Peak while rebuilding | Venues |
+|---|---|---|---|---|---|
+| United States | 12.3 GB | ~36 GB (+8.5 GB once, for the NAD download) | ~20 GB | ~65 GB | ~9.5 million |
+| Europe | 35.6 GB | ~96 GB | ~40 GB | ~150 GB | ~18 million |
+| Planet | 96.1 GB | ~260 GB | ~115 GB | ~420 GB | ~50 million |
+
+How the venue counts are estimated: OSM venues at about 320,000 per GB of extract (measured: 0.32 million in the US Northeast and in Ireland), plus the Overture places the filter keeps (US 7.1 million, Europe 9.9 million, world 28.5 million), less the 20–30% that merge into OSM venues. With `venue_closed`, add about 3%.
+
+**Memory:** the venue build holds a server's OSM venues in memory: about 4 GB peak for US Northeast plus Florida (0.8 million OSM venues), roughly 5 GB per million. That is about 20 GB for the whole US. Europe or the planet as one server needs a large machine; split them across servers, or set `venues = false`. Address and boundary stages stay within a few GB. For the index builder's own needs, see traccar-geocoder.
+
 ## Data licenses
 
 This repository contains no data. What it downloads keeps its own license: OpenStreetMap is ODbL (an index built from OSM mixed with other data is a derived database), Overture places are CDLA-Permissive-2.0, TIGER/Line and the NAD are US public domain, and Overture's address sources vary, some marked proprietary.
