@@ -1,12 +1,14 @@
 # Geogrist
 
-Geogrist turns open map data into ready-to-serve data for self-hosted geo servers: the grist for their mill. Today it prepares [traccar-geocoder](https://github.com/traccar/traccar-geocoder), a reverse geocoder, before it builds its index. The indexer only reads OpenStreetMap extracts; Geogrist measures what those extracts give it and enhances them with other open data:
+Geogrist turns open map data into ready-to-serve data for self-hosted geo servers: the grist for their mill. It prepares [traccar-geocoder](https://github.com/traccar/traccar-geocoder), a reverse geocoder, before it builds its index, and writes venue databases for [Thereabouts](https://github.com/dshanske/thereabouts). The indexer only reads OpenStreetMap extracts. Geogrist completes those extracts with other open data, in terms the indexer reads, and rebuilds each server only when something changed:
 
-- administrative boundaries normalized and completed (countries missing from sub-country extracts, mis-tagged boundaries), from Census TIGER/Line in the US and Overture Maps divisions elsewhere;
-- addresses from the US National Address Database and Overture, deduplicated against OSM;
-- extracts filtered down to what the indexer reads.
+- **Boundaries:** countries and states cut off at an extract's edge, completed from Overture Maps divisions (never across a disputed border, by default); city-states as cities; US census-designated places; US ZIP code areas.
+- **Addresses:** from the US National Address Database and Overture, deduplicated against OSM; OSM addresses the indexer would drop; optionally TIGER address ranges as interpolation where no source has points.
+- **Names in one language** (optional): places indexed under `name:en` (or another language) instead of the local script.
+- **Venues** (optional): OSM places merged with Overture places, with outlines, the venue hierarchy, opening hours, addresses, aliases and, optionally, closed venues, for the Thereabouts venue server.
+- **Filtering** extracts down to what the indexer reads, plus tools to measure extracts and score a running server.
 
-Work in progress: it prepares and indexes servers with caching (enhancement stages so far: filtering, boundaries and addresses), and has tools to measure extracts and score indexes. Formerly traccar-geocoder-pipeline.
+[docs/how-it-works.md](docs/how-it-works.md) walks through a whole build, with the rules and numbers each step uses. Formerly traccar-geocoder-pipeline.
 
 Licensed under the Apache License 2.0, like traccar-geocoder.
 
