@@ -86,7 +86,7 @@ Adds addresses the extract lacks, in `work/addresses/addresses-<extract>.osm.pbf
 
    **City:** imported addresses carry no `addr:city` unless `address_city = "source"`, because the server answers an address's `addr:city` instead of the boundaries. With `"source"`, placeholders such as "Unincorporated" are dropped.
 
-   **Licences:** `address_exclude_licenses` drops records by licence (Overture's per-record licence; the NAD is public domain).
+   **Licences:** `address_exclude_licenses` drops records by licence (Overture's per-record licence; the NAD is public domain). By default it leaves out `LicenseRef-Proprietary` records, which a database offered under the ODbL can't carry; `[]` keeps them. What was added is counted per source dataset and licence in `addresses-<extract>.osm.pbf.json`.
 3. **TIGER interpolation** (`tiger` in `address_sources`). It covers streets where no source has address points. A TIGER segment (a street between two intersections, with a house-number range on each side) is used only when no accepted address on the same street lies within about 65 m, and no address of any kind within 30 m. Each side's range becomes `addr:interpolation` ways in the form the 1.1.3 server reads correctly:
    - straight two-node ways (curved segments are split);
    - ascending numbers;
@@ -105,6 +105,8 @@ The files the index is built from are copied into `<data_dir>/pbf/`, through a t
 `build-index` writes `<data_dir>/index.new`. When it succeeds, `index` is renamed to `index.old`, `index.new` to `index`, and `index.old` is deleted. A running server keeps the old files mapped in memory until it restarts, so it answers throughout, and the only downtime is the restart.
 
 `prepare` prints `rebuilt: NAME …` for the servers it rebuilt, and with `--rebuilt-exit-code N` exits with N. A scheduled job can then restart only those servers.
+
+Each build also writes `<data_dir>/ATTRIBUTION.txt`: OpenStreetMap, the Overture divisions and places and Census data it used, and every address dataset added, with its licence and count, marked where credit is required. The same credits go into the venue database's `attribution`.
 
 `<data_dir>/geocoder.json` (traccar-geocoder's users and API keys) is never touched.
 

@@ -82,7 +82,7 @@ Several servers work too. `examples/home-and-travel.toml` has a "home" server fo
 | `postal_codes` | `true` | add US ZIP code areas (Census ZCTAs) as postcode boundaries |
 | `disputed` | `"skip"` | `"include"` also completes countries with a border Overture marks disputed |
 | `address_sources` | `["nad", "overture"]` | address sources, in priority order; add `"tiger"` last for US address-range interpolation (below) |
-| `address_exclude_licenses` | `[]` | drop source records with these licenses, e.g. `["LicenseRef-Proprietary"]` |
+| `address_exclude_licenses` | `["LicenseRef-Proprietary"]` | leave out source records with these licences; `[]` keeps all (see Data licenses) |
 | `addr_place` | `true` | index OSM addresses that have `addr:place` but no street |
 | `address_city` | `"none"` | `"source"` gives imported addresses the source's postal city |
 | `name_language` | unset | an OSM language code (`"en"`): countries, regions, cities and other places are indexed with `name:<language>` where they have it, so answers don't come in the local script (below) |
@@ -307,4 +307,6 @@ This repository contains no data. What Geogrist downloads keeps its own licence,
 | SoCal (all records in the area) | 7.5 million | 64% | 36% | none |
 | Berlin (all records in the area) | 0.42 million | 94.5% (DL-DE-ZERO-2.0) | none | 5.5% DL-DE-BY-2.0 (attribution) |
 
-Records marked `LicenseRef-Proprietary` come from sources whose terms Overture doesn't relicense openly. For a server only you use, including them is your call. For files or a service others use, leave them out: `address_exclude_licenses = ["LicenseRef-Proprietary"]`. Sources under attribution licences (CC-BY-4.0, DL-DE-BY-2.0) need credit where their addresses are shown. Geogrist doesn't yet add their names to an index's or database's attribution, so either credit Overture's address sources yourself or exclude those licences too.
+Records marked `LicenseRef-Proprietary` come from sources whose terms Overture doesn't relicense openly, and a database offered under the ODbL can't carry them. **Geogrist leaves them out by default** (`address_exclude_licenses = ["LicenseRef-Proprietary"]`). For a server only you (and people you invite) use, whose files you don't hand out, `address_exclude_licenses = []` keeps them; that's your call under their sources' terms.
+
+**Attribution.** Each build writes `<data_dir>/ATTRIBUTION.txt`: OpenStreetMap, the Overture and Census data it used, and the address datasets added, each with its licence and count, marked where credit is required (CC-BY-4.0, DL-DE-BY-2.0 and the like; proprietary records too, when kept). The venue database's `attribution`, which Thereabouts returns with every answer, names those datasets as well. traccar-geocoder's answers carry no attribution, so show `ATTRIBUTION.txt`'s credits wherever its addresses appear. The addresses stage keeps the counts per dataset in `addresses-<extract>.osm.pbf.json`.

@@ -891,7 +891,7 @@ def overture_rows(c, s, langs, parent_of, address_of=None, countries=None):
             yield r
 
 
-def make_venues(extracts, out, settings, pipeline_version=None, address_files=None):
+def make_venues(extracts, out, settings, pipeline_version=None, address_files=None, attribution=None):
     """extracts: [(raw_path, url)]. address_files: .osm.pbf files with address points (the
     index's inputs), for venues without an address. Writes out (via out.new); returns the
     venue count."""
@@ -980,8 +980,8 @@ def make_venues(extracts, out, settings, pipeline_version=None, address_files=No
             "features": {k: s[k] for k in ("venue_sources", "venue_outlines", "venue_hours", "venue_extra_kinds",
                                            "venue_ranking", "venue_details", "venue_closed", "venue_addresses", "venue_tags",
                                            "venue_skip_tags")},
-            "attribution": "© OpenStreetMap contributors (ODbL)" + ("; Overture Maps Foundation (CDLA-Permissive-2.0)"
-                                                                  if release else "")}
+            "attribution": attribution or ("© OpenStreetMap contributors (ODbL)"
+                                           + ("; Overture Maps Foundation (CDLA-Permissive-2.0)" if release else ""))}
     n = w.close(meta)
     c.execute("DROP TABLE IF EXISTS ovt")
     log(f"      wrote {n:,} venues to {out} ({os.path.getsize(out) / 2**20:.0f} MB) in {time.time() - t0:.0f}s")

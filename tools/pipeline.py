@@ -37,8 +37,8 @@ Server settings (default):
                   (US, give it last) adds TIGER address ranges as interpolation where no
                   source has addresses (interpolation.py).
   address_exclude_licenses
-                  drop source records with these licenses ([]), e.g.
-                  ["LicenseRef-Proprietary"].
+                  leave out source records with these licences
+                  (["LicenseRef-Proprietary"]); [] keeps every record.
   addr_place      write addr:place-only addresses with the place as street (true).
   address_city    "none" (default): imported addresses carry no addr:city, so the city
                   comes from boundaries; "source": the source's postal city.
@@ -88,7 +88,8 @@ from names import localize
 
 PIPELINE_VERSION = "0.5.6"  # bump when output changes, so indexes get rebuilt
 MANIFEST = "pipeline.json"
-DEFAULTS = {"max_age": "30d", "check_sources": True, "stages": ["filter"]}
+DEFAULTS = {"max_age": "30d", "check_sources": True, "stages": ["filter"],
+            "address_exclude_licenses": ["LicenseRef-Proprietary"]}
 KNOWN = {"data_dir", "regions", "regions_file", "max_age", "check_sources", "stages",
          "street_level", "admin_level", "all_roads",
          "boundary_levels", "census_places", "postal_codes", "disputed",
@@ -426,7 +427,7 @@ def build(s):
                 from addresses import make_addresses
                 extra = make_addresses(path, url, {
                     "address_sources": s.get("address_sources", ["nad", "overture"]),
-                    "address_exclude_licenses": s.get("address_exclude_licenses", []),
+                    "address_exclude_licenses": s.get("address_exclude_licenses"),
                     "addr_place": s.get("addr_place", True),
                     "address_city": s.get("address_city", "none"),
                     "nad_download": True,
@@ -475,7 +476,18 @@ def build(s):
         log("  no build-index here: removing the index so the geocoder image builds it on start")
         shutil.rmtree(index, ignore_errors=True)
 
-    venues_note = build_venues(s, raws, [os.path.join(pbf_dir, n) for n in sorted(keep)])
+    # Attribution: what the build used, with the address sources that require credit.
+    credits = []
+    for path in outputs:
+        if os.path.exists(path + ".json"):
+            with open(path + ".json") as fh:
+                credits += json.load(fh).get("credits", [])
+    from common import attribution, poly_wkt, us_counties
+    us = any(us_counties(poly_wkt(u)[0]) for u in s["regions"]) if "boundaries" in s["stages"] else False
+    full, short = attribution(credits, s["stages"], us, bool(s.get("venues")))
+    with open(os.path.join(data_dir, "ATTRIBUTION.txt"), "w") as fh:
+        fh.write(full)
+    venues_note = build_venues(s, raws, [os.path.join(pbf_dir, n) for n in sorted(keep)], short)
 
     stamp = now_iso()
     write_manifest(data_dir, {
@@ -489,7 +501,7 @@ def build(s):
         os.remove(flag)
 
 
-def build_venues(s, raws, address_files=None):
+def build_venues(s, raws, address_files=None, attribution_line=None):
     """The venue database for Thereabouts, <data_dir>/venues/venues.sqlite, when venues = true.
     Written as venues.sqlite.new and renamed, so a server reading it switches over cleanly.
     A failure keeps the previous database and is noted in the manifest."""
@@ -502,7 +514,7 @@ def build_venues(s, raws, address_files=None):
     from venues import make_venues
     try:
         n = make_venues(raws, out, {k: v for k, v in s.items() if k.startswith("venue_")}, PIPELINE_VERSION,
-                        address_files)
+                        address_files, attribution_line if s.get("venue_addresses", True) else None)
         return f"{n} venues"
     except Exception as e:  # the index is built; keep the old venue database
         log(f"  venues FAILED ({e}); keeping the previous venue database")

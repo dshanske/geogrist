@@ -116,6 +116,26 @@ class Names(unittest.TestCase):
         self.assertFalse(names.wanted({"amenity": "cafe"}, True))
 
 
+class Attribution(unittest.TestCase):
+    def test_needs_credit(self):
+        from common import needs_credit
+        self.assertFalse(needs_credit("LicenseRef-Public-Domain-US-FL-Law"))
+        self.assertFalse(needs_credit("DL-DE-ZERO-2.0"))
+        self.assertTrue(needs_credit("CC-BY-4.0"))
+        self.assertTrue(needs_credit("DL-DE-BY-2.0"))
+        self.assertTrue(needs_credit("LicenseRef-Proprietary"))
+
+    def test_text(self):
+        from common import attribution
+        credits = [{"source": "overture", "dataset": "de/bb/statewide", "license": "DL-DE-BY-2.0", "count": 1050},
+                   {"source": "overture", "dataset": "de/berlin", "license": "DL-DE-ZERO-2.0", "count": 20648}]
+        full, short = attribution(credits, ["filter", "boundaries", "addresses"], False, True)
+        self.assertIn("de/bb/statewide: DL-DE-BY-2.0, 1,050 addresses  [credit required]", full)
+        self.assertNotIn("TIGER", full)
+        self.assertTrue(short.endswith("; addresses: de/bb/statewide (DL-DE-BY-2.0)"))
+        self.assertNotIn("de/berlin", short)
+
+
 class Config(unittest.TestCase):
     def load(self, text):
         with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as fh:
@@ -138,6 +158,7 @@ class Config(unittest.TestCase):
             venue_tags = ["healthcare", "highway=rest_area"]
         """)
         self.assertEqual(servers["a"]["max_age_seconds"], 30 * 86400)
+        self.assertEqual(servers["a"]["address_exclude_licenses"], ["LicenseRef-Proprietary"])  # the default
 
     def test_every_problem_reported(self):
         with self.assertRaises(SystemExit) as e:

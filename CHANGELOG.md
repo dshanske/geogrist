@@ -5,6 +5,9 @@ version is `PIPELINE_VERSION` in `tools/pipeline.py`, and a new one rebuilds eve
 
 ## Unreleased
 
+- **Overture address records marked `LicenseRef-Proprietary` are left out by default** (`address_exclude_licenses = ["LicenseRef-Proprietary"]`): a database offered under the ODbL can't carry them. `[]` keeps them.
+- Attribution: each build writes `<data_dir>/ATTRIBUTION.txt` with every source and address dataset, its licence and count, marked where credit is required; the venue database's attribution names the address datasets that require credit. The addresses stage logs new records by licence and keeps per-dataset counts in `addresses-<extract>.osm.pbf.json`. The Overture address cache now includes each record's dataset (`-v2`), so it is fetched again once.
+
 - `check` validates `pipeline.toml` and reports every problem at once: types, allowed values, URLs, language codes, tags, unknown settings and sections, with "did you mean" suggestions.
 - `prepare --dry-run` reports which servers would be rebuilt, and why, without changing anything.
 - Offline unit tests (`tests/test_rules.py`) and a GitHub Actions workflow.

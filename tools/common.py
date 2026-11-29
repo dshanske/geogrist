@@ -259,3 +259,38 @@ def official_languages():
         info = json.load(fh)["supplemental"]["territoryInfo"]
     return {cc: {lang for lang, v in t.get("languagePopulation", {}).items() if v.get("_officialStatus")}
             for cc, t in info.items()}
+
+
+# --- Attribution ---------------------------------------------------------------------------
+
+NO_ATTRIBUTION = {"CC0-1.0", "PDDL-1.0", "DL-DE-ZERO-2.0"}
+
+
+def needs_credit(license):
+    """Whether data under this licence must be credited where it is shown."""
+    return not (license.startswith("LicenseRef-Public-Domain") or license in NO_ATTRIBUTION)
+
+
+def attribution(credits, stages, us, venues):
+    """(full text for ATTRIBUTION.txt, short line for answers) from the address credits
+    (addresses-*.json) and what the build used."""
+    full = ["OpenStreetMap: © OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)"]
+    if "boundaries" in stages:
+        full.append("Overture Maps Foundation divisions (country and state areas): ODbL 1.0 / CDLA-Permissive-2.0")
+        if us:
+            full.append("US Census Bureau TIGER/Line (places, ZIP code areas): public domain")
+    if venues:
+        full.append("Overture Maps Foundation places: CDLA-Permissive-2.0")
+    by = {}
+    for c in credits:
+        key = (c["dataset"], c["license"])
+        by[key] = by.get(key, 0) + c["count"]
+    credited = sorted(k for k in by if needs_credit(k[1]))
+    if by:
+        full.append("Addresses (via Overture Maps Foundation unless noted), by source dataset and licence:")
+        for (dataset, lic), n in sorted(by.items(), key=lambda kv: -kv[1]):
+            full.append(f"  {dataset}: {lic}, {n:,} addresses" + ("  [credit required]" if needs_credit(lic) else ""))
+    short = "© OpenStreetMap contributors (ODbL)" + ("; Overture Maps Foundation (CDLA-Permissive-2.0)" if venues else "")
+    if credited:
+        short += "; addresses: " + ", ".join(f"{d} ({lic})" for d, lic in credited)
+    return "\n".join(full) + "\n", short

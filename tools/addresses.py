@@ -24,7 +24,12 @@ points from every input file). It adds:
    With "source", placeholders such as "Unincorporated" are dropped.
 
    address_exclude_licenses drops source records by license (Overture's per-record
-   license, e.g. "LicenseRef-Proprietary"; the NAD is public domain).
+   license). By default it is ["LicenseRef-Proprietary"]: records whose source's terms
+   aren't an open licence, which an index offered under the ODbL can't carry. Set it to
+   [] to keep them (a server only you use). The NAD is public domain.
+
+   Next to the output, addresses-<extract>.osm.pbf.json lists what was added per source
+   dataset and licence ("credits"), for attribution.
 
 For testing, --holdout TESTS.jsonl leaves out the source records that test points were
 sampled from, so scores measure coverage gained rather than the test answers themselves.
@@ -44,6 +49,7 @@ import osmium
 from common import NAD_PARQUET, WORK, duck, log, overture_release, poly_wkt, prepare_nad, us_counties
 
 ID_BASE = 2 * 10 ** 15          # boundaries.py uses 10^15
+DEFAULT_EXCLUDED_LICENSES = ["LicenseRef-Proprietary"]
 NEAR = 0.00045                  # degrees of latitude (~50 m); longitude scaled by latitude
 CACHE_VERSION = 1
 # Values sources put in the city field that are not a place.
@@ -155,7 +161,7 @@ def osm_tables(path):
 
 def overture_addresses(name, wkt, bounds, release):
     """Parquet of Overture addresses inside the polygon, cached per extract and release."""
-    path = os.path.join(WORK, "cache", f"overture-addresses-{name}-{release}.parquet")
+    path = os.path.join(WORK, "cache", f"overture-addresses-{name}-{release}-v2.parquet")
     if os.path.exists(path):
         return path
     log(f"    fetching Overture {release} addresses ...")
@@ -165,7 +171,8 @@ def overture_addresses(name, wkt, bounds, release):
     duck().execute(f"""
         COPY (
             SELECT 'o' || id AS id, number, street, postal_city AS city, postcode,
-                   ST_X(geometry) AS lon, ST_Y(geometry) AS lat, sources[1].license AS license
+                   ST_X(geometry) AS lon, ST_Y(geometry) AS lat, sources[1].license AS license,
+                   sources[1].dataset AS dataset
             FROM read_parquet('{base}')
             WHERE bbox.xmin <= {xmax} AND bbox.xmax >= {xmin} AND bbox.ymin <= {ymax} AND bbox.ymax >= {ymin}
               AND number IS NOT NULL AND street IS NOT NULL
@@ -177,7 +184,7 @@ def overture_addresses(name, wkt, bounds, release):
 
 
 def source_query(source, name, wkt, bounds, release):
-    """SQL selecting id, number, street, city, postcode, lon, lat, license from a source."""
+    """SQL selecting id, number, street, city, postcode, lon, lat, license, dataset from a source."""
     xmin, ymin, xmax, ymax = bounds
     if source == "overture":
         return f"SELECT * FROM read_parquet('{overture_addresses(name, wkt, bounds, release)}')"
@@ -185,7 +192,7 @@ def source_query(source, name, wkt, bounds, release):
         return f"""
             SELECT 'nad:' || lon || ',' || lat || ':' || number AS id, number, street,
                    coalesce(nullif(postal_city, 'Not stated'), municipality) AS city, postcode,
-                   lon, lat, 'LicenseRef-Public-Domain-US' AS license
+                   lon, lat, 'LicenseRef-Public-Domain-US' AS license, 'National Address Database (US DOT, not via Overture)' AS dataset
             FROM read_parquet('{prepare_nad()}')
             WHERE lon BETWEEN {xmin} AND {xmax} AND lat BETWEEN {ymin} AND {ymax}
               AND number IS NOT NULL AND street IS NOT NULL
@@ -252,6 +259,7 @@ def make_addresses(extract, url, settings, out=None):
     c.execute("""CREATE OR REPLACE TEMP TABLE added (source VARCHAR, number VARCHAR, street VARCHAR,
                  city VARCHAR, postcode VARCHAR, lon DOUBLE, lat DOUBLE)""")
     counts = {}
+    credits = []  # {"source", "dataset", "license", "count"} of what was added
     if settings.get("addr_place", True):
         c.execute(f"""
             INSERT INTO added SELECT 'addr:place', number, street, city, postcode, lon, lat
@@ -268,7 +276,7 @@ def make_addresses(extract, url, settings, out=None):
     if "nad" in sources and not (us_counties(wkt) and (os.path.exists(NAD_PARQUET) or settings.get("nad_download"))):
         sources = [s for s in sources if s != "nad"]
     release = overture_release() if "overture" in sources else None
-    excluded = [x.replace("'", "") for x in settings.get("address_exclude_licenses", [])]
+    excluded = [x.replace("'", "") for x in settings.get("address_exclude_licenses", DEFAULT_EXCLUDED_LICENSES)]
     holdout = holdout_ids(settings.get("holdout"))
     c.execute("CREATE OR REPLACE TEMP TABLE holdout (id VARCHAR)")
     if holdout:
@@ -330,6 +338,11 @@ def make_addresses(extract, url, settings, out=None):
         if new:
             by_license = c.execute("SELECT coalesce(license, '(none)'), count(*) FROM fresh GROUP BY 1 ORDER BY 2 DESC").fetchall()
             log("        new by license: " + ", ".join(f"{lic} {n:,}" for lic, n in by_license))
+            for dataset, lic, n in c.execute("""SELECT coalesce(dataset, '(unknown)'), coalesce(license, '(none)'), count(*)
+                                                FROM fresh GROUP BY 1, 2 ORDER BY 3 DESC""").fetchall():
+                credits.append({"source": source, "dataset": dataset, "license": lic, "count": n})
+        if excluded:
+            log(f"        left out by license: {', '.join(excluded)}")
 
     interp = []
     if use_tiger:
@@ -340,11 +353,15 @@ def make_addresses(extract, url, settings, out=None):
         log(f"      tiger: {total:,} address-range segments, {left:,} with no address nearby ({time.time() - t:.0f}s)")
         interp = interpolation_rows(c)
         counts["tiger"] = len(interp)
+        if interp:
+            credits.append({"source": "tiger", "dataset": "US Census TIGER/Line address ranges (not via Overture)",
+                            "license": "LicenseRef-Public-Domain-US", "count": len(interp)})
 
     n = c.execute("SELECT count(*) FROM added").fetchone()[0]
     if not n and not interp:
-        if os.path.exists(out):
-            os.remove(out)
+        for f in (out, out + ".json"):
+            if os.path.exists(f):
+                os.remove(f)
         log(f"      nothing to add ({time.time() - t0:.0f}s)")
         return None
     if os.path.exists(out):
@@ -382,6 +399,8 @@ def make_addresses(extract, url, settings, out=None):
         writer.close()
     log(f"      wrote {n:,} addresses and {len(interp):,} interpolation ways to {os.path.basename(out)} in {time.time() - t0:.0f}s: "
         + ", ".join(f"{k} {v:,}" for k, v in counts.items()))
+    with open(out + ".json", "w") as fh:
+        json.dump({"credits": credits, "excluded_licenses": excluded}, fh, indent=1)
     return out
 
 
@@ -390,7 +409,9 @@ def main():
     ap.add_argument("extract")
     ap.add_argument("--url", required=True, help="the extract's Geofabrik URL (for its polygon)")
     ap.add_argument("--sources", default="nad,overture", help="comma-separated, in priority order (nad, overture, tiger)")
-    ap.add_argument("--exclude-license", action="append", default=[])
+    ap.add_argument("--exclude-license", action="append", default=None,
+                    help=f"leave out records with this licence (default: {', '.join(DEFAULT_EXCLUDED_LICENSES)})")
+    ap.add_argument("--all-licenses", action="store_true", help="keep records of every licence")
     ap.add_argument("--no-addr-place", action="store_true")
     ap.add_argument("--address-city", choices=["none", "source"], default="none")
     ap.add_argument("--holdout", action="append", help="test points (jsonl) to leave out")
@@ -398,7 +419,7 @@ def main():
     args = ap.parse_args()
     make_addresses(args.extract, args.url, {
         "address_sources": [s for s in args.sources.split(",") if s],
-        "address_exclude_licenses": args.exclude_license,
+        "address_exclude_licenses": [] if args.all_licenses else (args.exclude_license or DEFAULT_EXCLUDED_LICENSES),
         "addr_place": not args.no_addr_place,
         "address_city": args.address_city,
         "holdout": args.holdout,
