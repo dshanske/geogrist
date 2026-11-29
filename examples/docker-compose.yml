@@ -10,6 +10,8 @@ services:
   pipeline:
     build: ..                      # or an image you built: geogrist
     command: ["prepare", "--config", "/config/pipeline.toml"]
+    cpu_shares: 256                # yields CPU to other services; uses idle cores fully
+    oom_score_adj: 500             # if memory runs out, the build is stopped first
     volumes:
       - ./pipeline.toml:/config/pipeline.toml:ro
       - ./work:/work               # downloads and converted sources, reused

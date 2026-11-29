@@ -113,6 +113,44 @@ services:
 
 For scheduled refreshes, `prepare --rebuilt-exit-code 3` exits with 3 when it rebuilt something, so a scheduled job (a systemd timer or cron) can restart the geocoder only then. `status` shows what each index was built from, and whether the config changed since. The pipeline image includes traccar-geocoder's `build-index` (`--build-arg GEOCODER_VERSION=...`, matching the server image). Without Docker or `build-index`, `prepare` writes `pbf/` and removes the index, and the geocoder image builds it on start.
 
+## Running it unattended
+
+**When.** Geofabrik publishes the day's extracts between about 00:30 and 03:00 UTC (19:30–22:00 US Eastern). A nightly run a few hours later picks them up and finishes before morning. `prepare` exits in seconds when nothing needs rebuilding, so it is safe to run every night. A server is rebuilt when its config, regions, the pipeline version or the builder changed, or when `max_age` passed. So most changes need no manual run: edit the config or build a new image during the day, and the next nightly run does the rest. To rebuild a server that night with nothing changed, create a file named `rebuild` in its data folder.
+
+A systemd timer, for example (or a cron line):
+
+```ini
+# /etc/systemd/system/geocoder-refresh.timer
+[Timer]
+OnCalendar=*-*-* 02:30:00
+RandomizedDelaySec=15min
+Persistent=true            # catch up after the machine was off
+[Install]
+WantedBy=timers.target
+
+# /etc/systemd/system/geocoder-refresh.service
+[Service]
+Type=oneshot
+ExecStart=/path/to/refresh.sh   # prepare --rebuilt-exit-code 3, then restart the rebuilt servers
+TimeoutStartSec=4h
+```
+
+With several servers, `prepare` prints `rebuilt: NAME` for each one it rebuilt, so the script can restart only those. Logs go to the journal (`journalctl -u geocoder-refresh`).
+
+**CPU and memory.** A build uses every core it can get, and peaks at a few GB per server, more with venues (see the benchmark below). On a machine that also runs other services, let the build yield instead of capping it. A hard memory limit (`mem_limit`) stops a build that needed one more GB. Lower its CPU weight, and make it the first process the kernel stops when memory runs out:
+
+```yaml
+  pipeline:
+    cpu_shares: 256        # default 1024: yields to busy services, uses idle cores fully
+    oom_score_adj: 500     # if memory runs out, the build is stopped, not your other services
+```
+
+A build that is stopped fails cleanly: the old index and venue database stay in use, and the next run tries again. DuckDB's share is capped by `PIPELINE_DUCKDB_MEMORY` (default 6GB); it spills the rest to `work/duckdb-tmp`.
+
+**Disk.** Keep `work/` and the data folders on an SSD if you can: the builds read and write tens of GB in many small pieces, which is slow on a spinning disk. See the benchmark below for sizes. A rebuild needs room for a second index while the first is still served.
+
+**Backups.** Back up each data folder's `geocoder.json` (traccar-geocoder's users and API keys) and your config (`pipeline.toml`, regions files). Everything else can be rebuilt: indexes, venue databases, `pbf/` and `work/`. Optionally keep `work/nad/nad.parquet` (US, 1.7 GB): rebuilding it means downloading the 8.5 GB NAD again.
+
 ## Names in one language
 
 traccar-geocoder indexes only the `name` tag, so it answers in the local language and script: in Sofia, `София` and `София-град`. It can't choose a language per request, so the language is chosen per server, when the index is built. With `name_language = "en"`, the filtered extract is copied with `name:en` as the name of every boundary (`boundary=administrative`, `boundary=place`) and place (`place=*`) that has one. Run before the boundaries stage, so the country and state boundaries it completes take those names too. Sofia then answers `Sofia`, `Sofia-City`. Places without a translation (often small villages) keep their local name. Street names stay local, as on signs and in postal addresses, unless `name_language_streets = true`. Only the objects that change are rewritten (with `osmium apply-changes`), so it takes seconds; the copy is cached in `work/names/`. By hand: `tools/names.py EXTRACT.osm.pbf en`.
