@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Prepare traccar-geocoder data folders: download, enhance and index, only when needed.
 
-  pipeline.py prepare [--config pipeline.toml] [--server NAME]... [--force] [--rebuilt-exit-code N]
+  pipeline.py prepare [--config pipeline.toml] [--server NAME]... [--force] [--dry-run] [--rebuilt-exit-code N]
   pipeline.py status  [--config pipeline.toml]
+  pipeline.py check   [--config pipeline.toml]   # validate the config, report every problem
 
 The config (TOML) names one or more servers, each a traccar-geocoder data folder:
 
@@ -71,6 +72,7 @@ N when it rebuilt anything, so a scheduled job can restart only the servers that
 
 import argparse
 import datetime as dt
+import difflib
 import hashlib
 import json
 import os
@@ -111,6 +113,76 @@ def parse_age(value):
     return int(m.group(1)) * {"d": 86400, "h": 3600, "m": 60}[m.group(2)]
 
 
+# Value rules for the settings, checked by load_config: (kind, detail).
+RULES = {
+    "max_age": ("age", None), "check_sources": ("bool", None), "stages": ("list_of", STAGES),
+    "street_level": ("int", (1, 12)), "admin_level": ("int", (1, 12)), "all_roads": ("bool", None),
+    "boundary_levels": ("int_list", (2, 12)), "census_places": ("bool", None), "postal_codes": ("bool", None),
+    "disputed": ("one_of", {"skip", "include"}),
+    "address_sources": ("list_of", {"nad", "overture", "tiger"}), "address_exclude_licenses": ("str_list", None),
+    "addr_place": ("bool", None), "address_city": ("one_of", {"none", "source"}),
+    "name_language": ("language", None), "name_language_streets": ("bool", None),
+    "venues": ("bool", None), "venue_sources": ("list_of", {"osm", "overture"}),
+    "venue_outlines": ("bool", None), "venue_hours": ("bool", None), "venue_extra_kinds": ("bool", None),
+    "venue_ranking": ("bool", None), "venue_details": ("bool", None), "venue_closed": ("bool", None),
+    "venue_addresses": ("bool", None), "venue_overture_require_contact": ("bool", None),
+    "venue_min_confidence": ("number", (0, 1)), "venue_overture_categories": ("str_list", None),
+    "venue_languages": ("str_list", None), "venue_tags": ("tags", None), "venue_skip_tags": ("tags", None),
+    "regions": ("urls", None), "regions_file": ("str", None), "data_dir": ("str", None),
+}
+
+
+def check_value(key, value):
+    """An error message for a setting's value, or None."""
+    kind, detail = RULES.get(key, (None, None))
+    if kind == "bool" and not isinstance(value, bool):
+        return f"{key} must be true or false, not {value!r}"
+    if kind == "str" and not isinstance(value, str):
+        return f"{key} must be a string"
+    if kind in ("int", "number"):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or (kind == "int" and not isinstance(value, int)):
+            return f"{key} must be a {'whole ' if kind == 'int' else ''}number, not {value!r}"
+        lo, hi = detail
+        if not lo <= value <= hi:
+            return f"{key} must be between {lo} and {hi}, not {value}"
+    if kind == "one_of" and value not in detail:
+        hint = difflib.get_close_matches(str(value), detail, 1)
+        return f"{key} must be one of {sorted(detail)}, not {value!r}" + (f" (did you mean {hint[0]!r}?)" if hint else "")
+    if kind in ("list_of", "str_list", "int_list", "tags", "urls"):
+        if not isinstance(value, list):
+            return f"{key} must be a list, e.g. {key} = [...]"
+        if kind == "int_list":
+            bad = [v for v in value if isinstance(v, bool) or not isinstance(v, int) or not detail[0] <= v <= detail[1]]
+            if bad:
+                return f"{key}: {bad} must be whole numbers from {detail[0]} to {detail[1]}"
+        elif not all(isinstance(v, str) for v in value):
+            return f"{key} must be a list of strings"
+        if kind == "list_of":
+            bad = [v for v in value if v not in detail]
+            if bad:
+                hints = [difflib.get_close_matches(v, detail, 1) for v in bad]
+                hint = "; did you mean " + ", ".join(repr(h[0]) for h in hints if h) + "?" if any(hints) else ""
+                return f"{key}: unknown {bad}; known: {sorted(detail)}{hint}"
+            if key == "address_sources" and "tiger" in value and value[-1] != "tiger":
+                return "address_sources: give \"tiger\" last (it fills only what the other sources leave)"
+        if kind == "tags":
+            bad = [v for v in value if not re.fullmatch(r"[A-Za-z0-9_:]+(=[^=]+)?", v.strip())]
+            if bad:
+                return f"{key}: {bad} should be \"key\" or \"key=value\""
+        if kind == "urls":
+            bad = [v for v in value if not re.match(r"https?://", v) or not v.endswith(".osm.pbf")]
+            if bad:
+                return f"{key}: {bad} should be http(s) URLs of .osm.pbf files"
+    if kind == "language" and not (isinstance(value, str) and re.fullmatch(r"[a-z]{2,3}(-[A-Za-z0-9]{2,8})?", value)):
+        return f"name_language must be an OSM language code such as \"en\" or \"pt-BR\", not {value!r}"
+    if kind == "age":
+        try:
+            parse_age(value)
+        except SystemExit as e:
+            return str(e)
+    return None
+
+
 def read_urls(path):
     urls = []
     with open(path) as fh:
@@ -122,34 +194,63 @@ def read_urls(path):
 
 
 def load_config(path):
-    with open(path, "rb") as fh:
-        cfg = tomllib.load(fh)
+    """{server name: settings}. Every problem in the file is reported at once."""
+    try:
+        with open(path, "rb") as fh:
+            cfg = tomllib.load(fh)
+    except FileNotFoundError:
+        raise SystemExit(f"{path}: no such config file")
+    except tomllib.TOMLDecodeError as e:
+        raise SystemExit(f"{path}: not valid TOML: {e}")
     base = os.path.dirname(os.path.abspath(path))
+    errors = []
+    for section in set(cfg) - {"defaults", "servers"}:
+        errors.append(f"unknown section [{section}]; use [defaults] and [servers.NAME]")
     defaults = {**DEFAULTS, **cfg.get("defaults", {})}
     servers = {}
     for name, raw in (cfg.get("servers") or {}).items():
+        where = f"server {name}"
+        if not isinstance(raw, dict):
+            errors.append(f"{where}: expected a [servers.{name}] section")
+            continue
         s = {**defaults, **raw}
-        unknown = set(s) - KNOWN
-        if unknown:
-            raise SystemExit(f"server {name}: unknown settings {sorted(unknown)}")
+        for key in sorted(set(s) - KNOWN):
+            hint = difflib.get_close_matches(key, KNOWN, 1)
+            errors.append(f"{where}: unknown setting {key!r}" + (f" (did you mean {hint[0]!r}?)" if hint else ""))
+        for key in sorted(set(s) & KNOWN):
+            problem = check_value(key, s[key])
+            if problem:
+                errors.append(f"{where}: {problem}")
         if "data_dir" not in s:
-            raise SystemExit(f"server {name}: data_dir is required")
+            errors.append(f"{where}: data_dir is required")
+            continue
         s["data_dir"] = os.path.join(base, s["data_dir"])
-        if "regions_file" in s:
+        if "regions_file" in s and isinstance(s["regions_file"], str):
             s["regions_file"] = os.path.join(base, s["regions_file"])
-            s["regions"] = read_urls(s["regions_file"])
+            try:
+                s["regions"] = read_urls(s["regions_file"])
+            except OSError as e:
+                errors.append(f"{where}: can't read regions_file {s['regions_file']}: {e.strerror}")
+                continue
+            problem = check_value("regions", s["regions"])
+            if problem:
+                errors.append(f"{where}: {s['regions_file']}: {problem}")
         if not s.get("regions"):
-            raise SystemExit(f"server {name}: no regions (regions or regions_file)")
-        names = [os.path.basename(u) for u in s["regions"]]
+            errors.append(f"{where}: no regions (regions or regions_file)")
+            continue
+        names = [os.path.basename(u) for u in s["regions"] if isinstance(u, str)]
         if len(set(names)) != len(names):
-            raise SystemExit(f"server {name}: two regions share a file name")
-        bad = [st for st in s["stages"] if st not in STAGES]
-        if bad:
-            raise SystemExit(f"server {name}: unknown stages {bad}; known: {sorted(STAGES)}")
-        s["max_age_seconds"] = parse_age(s["max_age"])
+            errors.append(f"{where}: two regions share a file name")
+        if not check_value("max_age", s["max_age"]):
+            s["max_age_seconds"] = parse_age(s["max_age"])
         servers[name] = s
-    if not servers:
-        raise SystemExit(f"{path}: no [servers.NAME] sections")
+    dirs = [s["data_dir"] for s in servers.values()]
+    if len(set(dirs)) != len(dirs):
+        errors.append("two servers share a data_dir")
+    if not cfg.get("servers"):
+        errors.append("no [servers.NAME] sections")
+    if errors:
+        raise SystemExit(f"{path}: {len(errors)} problem(s):\n  " + "\n  ".join(errors))
     return servers
 
 
@@ -264,8 +365,9 @@ def age_seconds(iso):
         return float("inf")
 
 
-def decide(s, manifest, force):
-    """Why to rebuild, or None to keep the index."""
+def decide(s, manifest, force, record=True):
+    """Why to rebuild, or None to keep the index. With record, a source check that found
+    nothing new is noted in the manifest, so the next one waits another max_age."""
     data_dir = s["data_dir"]
     if force:
         return "forced"
@@ -286,7 +388,8 @@ def decide(s, manifest, force):
     reason = sources_changed(s, manifest)
     if not reason:
         manifest["checked_at"] = now_iso()
-        write_manifest(data_dir, manifest)
+        if record:
+            write_manifest(data_dir, manifest)
     return reason
 
 
@@ -417,9 +520,13 @@ def cmd_prepare(args):
         s = servers[name]
         log(f"{name}:")
         os.makedirs(s["data_dir"], exist_ok=True)
-        reason = decide(s, read_manifest(s["data_dir"]), args.force)
+        reason = decide(s, read_manifest(s["data_dir"]), args.force, record=not args.dry_run)
         if not reason:
             log("  index is current; nothing to do")
+            continue
+        if args.dry_run:
+            log(f"  would rebuild: {reason}")
+            print(f"would rebuild: {name} ({reason})")
             continue
         log(f"  rebuilding: {reason}")
         try:
@@ -439,6 +546,17 @@ def cmd_prepare(args):
         sys.exit(args.rebuilt_exit_code)
 
 
+def cmd_check(args):
+    servers = load_config(args.config)
+    print(f"{args.config}: OK, {len(servers)} server(s)")
+    for name, s in servers.items():
+        extras = [x for x in ("venues", "venue_closed") if s.get(x)]
+        if s.get("name_language"):
+            extras.append(f"names in {s['name_language']}")
+        print(f"  {name}: {len(s['regions'])} region(s), stages {s['stages']}, max_age {s['max_age']}"
+              + (f", {', '.join(extras)}" if extras else ""))
+
+
 def cmd_status(args):
     for name, s in load_config(args.config).items():
         m = read_manifest(s["data_dir"])
@@ -455,13 +573,15 @@ def cmd_status(args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name, fn in (("prepare", cmd_prepare), ("status", cmd_status)):
+    for name, fn in (("prepare", cmd_prepare), ("status", cmd_status), ("check", cmd_check)):
         p = sub.add_parser(name)
         p.add_argument("--config", default=os.environ.get("PIPELINE_CONFIG", "pipeline.toml"))
         p.set_defaults(fn=fn)
         if name == "prepare":
             p.add_argument("--server", action="append", help="only this server (repeatable)")
             p.add_argument("--force", action="store_true", help="rebuild even if current")
+            p.add_argument("--dry-run", action="store_true",
+                           help="only report which servers would be rebuilt, and why; change nothing")
             p.add_argument("--strict", action="store_true",
                            help="fail when a rebuild fails, even if the old index is still there")
             p.add_argument("--rebuilt-exit-code", type=int, default=0,
